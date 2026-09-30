@@ -57,3 +57,67 @@ def dashboard(actor:Actor=Depends(require_actor)):
     count=result.count or len(result.data)
     revenue=sum(int(row["total"]) for row in result.data)
     return {"revenue":revenue,"checks":count,"average_check":round(revenue/count) if count else 0}
+
+
+class ShiftOpen(BaseModel):
+    organization_id:str
+    location_id:str
+    opening_cash:int=Field(default=0,ge=0)
+
+@app.get("/api/setup")
+def setup(actor:Actor=Depends(require_actor)):
+    locations=supabase.table("locations").select("id,name").eq("organization_id",actor.organization_id).eq("active",True).execute().data
+    warehouses=supabase.table("warehouses").select("id,name,location_id").eq("organization_id",actor.organization_id).eq("active",True).execute().data
+    shifts=supabase.table("shifts").select("id,location_id,opened_at,opening_cash").eq("organization_id",actor.organization_id).eq("status","open").execute().data
+    return {"locations":locations,"warehouses":warehouses,"open_shifts":shifts}
+
+@app.post("/api/shifts",status_code=201)
+def open_shift(body:ShiftOpen,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    exists=supabase.table("shifts").select("id").eq("location_id",body.location_id).eq("status","open").limit(1).execute().data
+    if exists: return exists[0]
+    return supabase.table("shifts").insert({"organization_id":actor.organization_id,"location_id":body.location_id,"opened_by":actor.user_id,"opening_cash":body.opening_cash}).execute().data[0]
+
+class SaleLine(BaseModel):
+    product_id:str
+    quantity:float=Field(gt=0)
+    discount:int=Field(default=0,ge=0)
+class PaymentIn(BaseModel):
+    method:str
+    amount:int=Field(ge=0)
+class SaleCreate(BaseModel):
+    organization_id:str
+    location_id:str
+    warehouse_id:str
+    shift_id:str|None=None
+    customer_id:str|None=None
+    discount:int=Field(default=0,ge=0)
+    lines:list[SaleLine]
+    payments:list[PaymentIn]
+
+@app.post("/api/sales",status_code=201)
+def create_sale(body:SaleCreate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    try:
+        sid=supabase.rpc("create_sale_atomic",{"p_org":actor.organization_id,"p_location":body.location_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_customer":body.customer_id,"p_discount":body.discount,"p_lines":[x.model_dump() for x in body.lines],"p_payments":[x.model_dump() for x in body.payments]}).execute().data
+        return supabase.table("sales").select("id,receipt_no,status,total,created_at").eq("id",sid).single().execute().data
+    except Exception as exc:
+        raise HTTPException(400,"Не удалось провести чек") from exc
+
+class RefundIn(BaseModel):
+    organization_id:str
+    warehouse_id:str
+
+@app.post("/api/sales/{sale_id}/refund")
+def refund_sale(sale_id:str,body:RefundIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    sale=supabase.table("sales").select("organization_id").eq("id",sale_id).single().execute().data
+    if not sale or sale["organization_id"]!=actor.organization_id: raise HTTPException(404,"Чек не найден")
+    try:
+        supabase.rpc("refund_sale_atomic",{"p_sale":sale_id,"p_warehouse":body.warehouse_id}).execute()
+        return {"id":sale_id,"status":"refunded"}
+    except Exception as exc:
+        raise HTTPException(400,"Возврат не выполнен") from exc
