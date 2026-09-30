@@ -22,22 +22,17 @@ export default function Register(){
   if(password!==confirm){setError("Пароли не совпадают");return}
   setLoading(true);
   try{
-   const {data,error:signError}=await supabase.auth.signUp({email,password});
-   if(signError) throw signError;
-   let session=data.session;
-   if(!session){
-    const signed=await supabase.auth.signInWithPassword({email,password});
-    if(signed.error||!signed.data.session) throw new Error("Подтвердите Email, затем войдите в систему");
-    session=signed.data.session;
-   }
-   const res=await fetch(apiUrl+"/api/bootstrap",{
+   const res=await fetch(apiUrl+"/api/bootstrap/first-admin",{
     method:"POST",
-    headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},
-    body:JSON.stringify({name:business,location_name:location})
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({email,password,name:business,location_name:location})
    });
    if(!res.ok){
     const body=await res.json().catch(()=>null);
-    throw new Error(body?.detail||"Не удалось создать бизнес");
+    throw new Error(body?.detail||"Не удалось создать главного администратора");
+   }
+   const signed=await supabase.auth.signInWithPassword({email,password});
+   if(signed.error) throw new Error("Администратор создан. Выполните вход");
    }
    router.replace("/dashboard"); router.refresh();
   }catch(err){setError(err instanceof Error?err.message:"Ошибка регистрации")}
@@ -46,14 +41,14 @@ export default function Register(){
  return <main className="loginPage"><form className="loginCard" onSubmit={submit}>
   <span className="brandMark">P</span>
   <h1>Создать Poster POS</h1>
-  <p>Первоначальная регистрация владельца</p>
+  <p>Первоначальная регистрация главного администратора</p>
   <label>Email<input type="email" required autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)}/></label>
   <label>Пароль<input type="password" required minLength={8} autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)}/></label>
   <label>Повторите пароль<input type="password" required minLength={8} autoComplete="new-password" value={confirm} onChange={e=>setConfirm(e.target.value)}/></label>
   <label>Название бизнеса<input required value={business} onChange={e=>setBusiness(e.target.value)}/></label>
   <label>Главная точка<input required value={location} onChange={e=>setLocation(e.target.value)}/></label>
   {error&&<div className="loginError">{error}</div>}
-  <button className="primary" disabled={loading}>{loading?"Создание...":"Создать аккаунт владельца"}</button>
+  <button className="primary" disabled={loading}>{loading?"Создание...":"Создать главного администратора"}</button>
   <div className="loginSwitch">Уже есть аккаунт? <Link href="/login">Войти</Link></div>
  </form></main>
 }
