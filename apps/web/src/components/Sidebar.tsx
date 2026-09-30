@@ -1,0 +1,3 @@
+import Link from "next/link";
+const items=[["▦","Главная","/dashboard"],["▣","Касса","/pos"],["◫","Продажи","#"],["◇","Товары и меню","#"],["▤","Склад","#"],["⚙","Производство","#"],["♙","Клиенты","#"],["♟","Сотрудники","#"],["₽","Финансы","#"],["▥","Отчёты","#"],["⚙","Настройки","#"]];
+export function Sidebar(){return <aside className="sidebar"><div className="brand"><span className="brandMark">P</span><div><b>Poster Next</b><small>POS & Management</small></div></div><nav>{items.map(([icon,label,href])=><Link className="navItem" href={href} key={label}><span>{icon}</span>{label}</Link>)}</nav><div className="profile"><div className="avatar">A</div><div><b>Администратор</b><small>Главная точка</small></div></div></aside>}
