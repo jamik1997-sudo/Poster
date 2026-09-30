@@ -397,3 +397,39 @@ def product_modifier_link(product_id:str,body:ProductModifierLink,actor:Actor=De
     supabase.table("product_modifier_groups").delete().eq("product_id",product_id).execute()
     if body.group_ids:supabase.table("product_modifier_groups").insert([{"product_id":product_id,"group_id":x} for x in body.group_ids]).execute()
     return {"ok":True}
+
+
+def require_platform_admin(user_id:str):
+    rows=supabase.table("platform_admins").select("user_id").eq("user_id",user_id).eq("active",True).limit(1).execute().data
+    if not rows: raise HTTPException(403,"Доступ только для администратора платформы")
+    return user_id
+
+@app.get("/api/platform/organizations")
+def platform_organizations(user_id:str=Depends(require_user)):
+    require_platform_admin(user_id)
+    orgs=supabase.table("organizations").select("id,name,business_type,plan_code,subscription_status,trial_ends_at,created_at").order("created_at",desc=True).execute().data
+    for org in orgs:
+        oid=org["id"]
+        org["locations"]=len(supabase.table("locations").select("id").eq("organization_id",oid).execute().data)
+        org["users"]=len(supabase.table("memberships").select("id").eq("organization_id",oid).eq("active",True).execute().data)
+    return orgs
+
+class PlatformOrganizationUpdate(BaseModel):
+    business_type:str|None=None
+    plan_code:str|None=None
+    subscription_status:str|None=None
+
+@app.patch("/api/platform/organizations/{organization_id}")
+def platform_organization_update(organization_id:str,body:PlatformOrganizationUpdate,user_id:str=Depends(require_user)):
+    require_platform_admin(user_id)
+    data=body.model_dump(exclude_none=True)
+    allowed_types={"retail","cafe","services","hybrid"}
+    allowed_plans={"trial","start","business","pro"}
+    allowed_status={"trial","active","past_due","suspended","cancelled"}
+    if "business_type" in data and data["business_type"] not in allowed_types: raise HTTPException(400,"Неверный тип бизнеса")
+    if "plan_code" in data and data["plan_code"] not in allowed_plans: raise HTTPException(400,"Неверный тариф")
+    if "subscription_status" in data and data["subscription_status"] not in allowed_status: raise HTTPException(400,"Неверный статус")
+    if not data: return {"ok":True}
+    rows=supabase.table("organizations").update(data).eq("id",organization_id).execute().data
+    if not rows: raise HTTPException(404,"Компания не найдена")
+    return rows[0]
