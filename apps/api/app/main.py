@@ -286,3 +286,41 @@ def production(body:ProductionIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","storekeeper")
     did=supabase.rpc("produce_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_product":body.product_id,"p_qty":body.quantity,"p_actor":actor.user_id}).execute().data
     return {"id":did,"status":"posted"}
+
+
+class RecipeSave(BaseModel):
+    organization_id:str; items:list[dict]
+@app.get("/api/recipes")
+def recipes(actor:Actor=Depends(require_actor)):
+    return supabase.table("recipes").select("id,product_id,products(name),recipe_items(id,ingredient_id,quantity,products!recipe_items_ingredient_id_fkey(name))").eq("organization_id",actor.organization_id).execute().data
+@app.put("/api/recipes/{product_id}")
+def recipe_save(product_id:str,body:RecipeSave,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    rid=supabase.rpc("save_recipe_atomic",{"p_org":actor.organization_id,"p_product":product_id,"p_items":body.items,"p_actor":actor.user_id}).execute().data
+    return {"id":rid}
+
+class ModifierGroupIn(BaseModel):
+    organization_id:str; name:str; required:bool=False; min_select:int=0; max_select:int=1
+@app.get("/api/modifiers")
+def modifiers(actor:Actor=Depends(require_actor)):
+    return supabase.table("modifier_groups").select("*,modifiers(*)").eq("organization_id",actor.organization_id).execute().data
+@app.post("/api/modifiers/groups",status_code=201)
+def modifier_group(body:ModifierGroupIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    return supabase.table("modifier_groups").insert({"organization_id":actor.organization_id,"name":body.name,"required":body.required,"min_select":body.min_select,"max_select":body.max_select}).execute().data[0]
+class ModifierIn(BaseModel):
+    organization_id:str; group_id:str; name:str; price_delta:int=0
+@app.post("/api/modifiers",status_code=201)
+def modifier_create(body:ModifierIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    g=supabase.table("modifier_groups").select("id").eq("id",body.group_id).eq("organization_id",actor.organization_id).execute().data
+    if not g: raise HTTPException(404)
+    return supabase.table("modifiers").insert({"group_id":body.group_id,"name":body.name,"price_delta":body.price_delta}).execute().data[0]
+
+class CafeCheckout(BaseModel):
+    organization_id:str; warehouse_id:str; shift_id:str; method:str="cash"
+@app.post("/api/cafe/orders/{order_id}/checkout",status_code=201)
+def cafe_checkout(order_id:str,body:CafeCheckout,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    sid=supabase.rpc("checkout_order_atomic",{"p_org":actor.organization_id,"p_order":order_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_method":body.method,"p_actor":actor.user_id}).execute().data
+    return supabase.table("sales").select("id,receipt_no,total,status").eq("id",sid).single().execute().data
