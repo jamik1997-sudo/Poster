@@ -23,7 +23,7 @@ export default function Pos(){
    if(!shift) shift=await api<{id:string;location_id:string}>("/api/shifts",org,{method:"POST",body:JSON.stringify({organization_id:org,location_id:location.id,opening_cash:0})});
    const lines=products.filter(p=>cart[p.id]).map(p=>({product_id:p.id,quantity:cart[p.id],discount:0}));
    const init={method:"POST",body:JSON.stringify({organization_id:org,location_id:location.id,warehouse_id:warehouse.id,shift_id:shift.id,discount:0,lines,payments:[{method:"cash",amount:total}]})};
-   if(!navigator.onLine){enqueue("/api/sales",org,init);setCart({});setMessage("Нет интернета: чек сохранён в очередь ("+queueSize()+")");return}
+   if(!navigator.onLine){await enqueue("/api/sales",org,init);setCart({});setMessage("Нет интернета: чек сохранён в очередь ("+await queueSize()+")");return}
    const sale=await api<{receipt_no:number}>("/api/sales",org,{...init,headers:{"Idempotency-Key":crypto.randomUUID()}});
    setCart({});setMessage("Чек №"+sale.receipt_no+" успешно оплачен");
   }catch(e){setMessage(e instanceof Error?e.message:"Ошибка оплаты")}finally{setBusy(false)}
