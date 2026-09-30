@@ -1,6 +1,12 @@
 name: Windows Desktop
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'package.json'
+      - '.github/workflows/windows-desktop.yml'
 jobs:
   build:
     runs-on: windows-latest
