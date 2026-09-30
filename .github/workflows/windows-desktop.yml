@@ -23,7 +23,21 @@ jobs:
           NEXT_PUBLIC_API_URL: ${{ secrets.NEXT_PUBLIC_API_URL }}
           NEXT_PUBLIC_SUPABASE_URL: https://dfqyxseadsyioyefokhv.supabase.co
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_iSNuM36mTFs_6wAVkNKmPQ_y_q0JTT_
-      - name: Create Windows icon\n        shell: pwsh\n        run: |\n          Add-Type -AssemblyName System.Drawing\n          $bmp = New-Object System.Drawing.Bitmap 256,256\n          $g = [System.Drawing.Graphics]::FromImage($bmp)\n          $g.Clear([System.Drawing.Color]::FromArgb(17,24,39))\n          $font = New-Object System.Drawing.Font("Arial",120,[System.Drawing.FontStyle]::Bold)\n          $brush = [System.Drawing.Brushes]::White\n          $g.DrawString("P",$font,$brush,70,50)\n          $icon = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())\n          New-Item -ItemType Directory -Force apps/desktop/src-tauri/icons | Out-Null\n          $fs = [System.IO.File]::Create("apps/desktop/src-tauri/icons/icon.ico")\n          $icon.Save($fs); $fs.Close(); $g.Dispose(); $bmp.Dispose()\n      - run: npm run tauri --workspace=@poster/desktop -- build
+      - name: Create Windows icon
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object System.Drawing.Bitmap 256,256
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.Clear([System.Drawing.Color]::FromArgb(17,24,39))
+          $font = New-Object System.Drawing.Font("Arial",120,[System.Drawing.FontStyle]::Bold)
+          $brush = [System.Drawing.Brushes]::White
+          $g.DrawString("P",$font,$brush,70,50)
+          $icon = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+          New-Item -ItemType Directory -Force apps/desktop/src-tauri/icons | Out-Null
+          $fs = [System.IO.File]::Create("apps/desktop/src-tauri/icons/icon.ico")
+          $icon.Save($fs); $fs.Close(); $g.Dispose(); $bmp.Dispose()
+      - run: npm run tauri --workspace=@poster/desktop -- build
       - uses: actions/upload-artifact@v4
         with:
           name: poster-pos-windows
