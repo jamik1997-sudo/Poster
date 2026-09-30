@@ -101,8 +101,13 @@ def create_sale(body:SaleCreate,actor:Actor=Depends(require_actor),idempotency_k
     require_roles(actor,"owner","admin","manager","cashier","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     try:
+        if idempotency_key:
+            cached=supabase.schema("private").rpc("reserve_idempotency",{"p_org":actor.organization_id,"p_key":idempotency_key}).execute().data
+            if cached: return cached
         sid=supabase.rpc("create_sale_atomic",{"p_org":actor.organization_id,"p_location":body.location_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_customer":body.customer_id,"p_discount":body.discount,"p_lines":[x.model_dump() for x in body.lines],"p_payments":[x.model_dump() for x in body.payments],"p_actor":actor.user_id}).execute().data
-        result=supabase.table("sales").select("id,receipt_no,status,total,created_at").eq("id",sid).single().execute().data\n        if idempotency_key: supabase.schema("private").rpc("finish_idempotency",{"p_org":actor.organization_id,"p_key":idempotency_key,"p_response":result}).execute()\n        return result
+        result=supabase.table("sales").select("id,receipt_no,status,total,created_at").eq("id",sid).single().execute().data
+        if idempotency_key: supabase.schema("private").rpc("finish_idempotency",{"p_org":actor.organization_id,"p_key":idempotency_key,"p_response":result}).execute()
+        return result
     except Exception as exc:
         raise HTTPException(400,"Не удалось провести чек") from exc
 
@@ -146,7 +151,8 @@ def close_shift(shift_id:str,body:ShiftClose,actor:Actor=Depends(require_actor))
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     rows=supabase.table("shifts").select("id,status").eq("id",shift_id).eq("organization_id",actor.organization_id).limit(1).execute().data
     if not rows or rows[0]["status"]!="open": raise HTTPException(400,"Смена уже закрыта или не найдена")
-    from datetime import datetime, timezone\n    return supabase.table("shifts").update({"status":"closed","closing_cash":body.closing_cash,"closed_by":actor.user_id,"closed_at":datetime.now(timezone.utc).isoformat()}).eq("id",shift_id).execute().data[0]
+    from datetime import datetime, timezone
+    return supabase.table("shifts").update({"status":"closed","closing_cash":body.closing_cash,"closed_by":actor.user_id,"closed_at":datetime.now(timezone.utc).isoformat()}).eq("id",shift_id).execute().data[0]
 
 
 class CategoryIn(BaseModel):
