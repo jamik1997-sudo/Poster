@@ -1,0 +1,19 @@
+import {supabase} from "./supabase";
+const base=process.env.NEXT_PUBLIC_API_URL||"http://localhost:8000";
+export async function api<T>(path:string,organizationId:string,init?:RequestInit):Promise<T>{
+ const {data}=await supabase.auth.getSession();
+ const token=data.session?.access_token;
+ if(!token) throw new Error("AUTH_REQUIRED");
+ const url=new URL(base+path);
+ url.searchParams.set("organization_id",organizationId);
+ const res=await fetch(url,{...init,headers:{"Content-Type":"application/json",Authorization:"Bearer "+token,...(init?.headers||{})}});
+ if(!res.ok) throw new Error((await res.json().catch(()=>null))?.detail||"API_ERROR");
+ return res.json();
+}
+export async function getContext(){
+ const {data,error}=await supabase.rpc("my_context");
+ if(error) throw error;
+ const row=data?.[0];
+ if(!row) throw new Error("NO_ORGANIZATION");
+ return row as {user_id:string;organization_id:string;role:string};
+}
