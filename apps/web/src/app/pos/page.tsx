@@ -1,12 +1,15 @@
 "use client";
 import {useEffect,useMemo,useState} from "react";
 import {useRouter} from "next/navigation";
-import {api,getContext} from "@/lib/api";\nimport {enqueue,flushQueue,queueSize,Queued} from "@/lib/offline";
+import {api,getContext} from "@/lib/api";
+import {enqueue,flushQueue,queueSize,Queued} from "@/lib/offline";
 type Product={id:string;name:string;price:number;barcode?:string|null};
 type Setup={locations:{id:string;name:string}[];warehouses:{id:string;name:string;location_id:string}[];open_shifts:{id:string;location_id:string}[]};
 export default function Pos(){
  const [products,setProducts]=useState<Product[]>([]),[cart,setCart]=useState<Record<string,number>>({}),[q,setQ]=useState(""),[org,setOrg]=useState(""),[setup,setSetup]=useState<Setup|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
- const router=useRouter();\n async function sync(){if(!org)return;const left=await flushQueue((x:Queued)=>api(x.path,x.organizationId,x.init));if(left===0)setMessage("Offline-операции синхронизированы")}\n useEffect(()=>{const fn=()=>sync();window.addEventListener("online",fn);return()=>window.removeEventListener("online",fn)},[org]);
+ const router=useRouter();
+ async function sync(){if(!org)return;const left=await flushQueue((x:Queued)=>api(x.path,x.organizationId,x.init));if(left===0)setMessage("Offline-операции синхронизированы")}
+ useEffect(()=>{const fn=()=>sync();window.addEventListener("online",fn);return()=>window.removeEventListener("online",fn)},[org]);
  useEffect(()=>{getContext().then(async c=>{setOrg(c.organization_id);const [p,s]=await Promise.all([api<Product[]>("/api/products",c.organization_id),api<Setup>("/api/setup",c.organization_id)]);setProducts(p);setSetup(s)}).catch(()=>router.replace("/login"))},[router]);
  const list=products.filter(p=>p.name.toLowerCase().includes(q.toLowerCase())||(p.barcode||"").includes(q));
  const total=useMemo(()=>products.reduce((s,p)=>s+(cart[p.id]||0)*p.price,0),[products,cart]);
@@ -19,7 +22,9 @@ export default function Pos(){
    let shift=setup.open_shifts.find(s=>s.location_id===location.id);
    if(!shift) shift=await api<{id:string}>("/api/shifts",org,{method:"POST",body:JSON.stringify({organization_id:org,location_id:location.id,opening_cash:0})});
    const lines=products.filter(p=>cart[p.id]).map(p=>({product_id:p.id,quantity:cart[p.id],discount:0}));
-   const sale=await api<{receipt_no:number}>("/api/sales",org,{method:"POST",body:JSON.stringify({organization_id:org,location_id:location.id,warehouse_id:warehouse.id,shift_id:shift.id,discount:0,lines,payments:[{method:"cash",amount:total}]})});
+   const init={method:"POST",body:JSON.stringify({organization_id:org,location_id:location.id,warehouse_id:warehouse.id,shift_id:shift.id,discount:0,lines,payments:[{method:"cash",amount:total}]})};
+   if(!navigator.onLine){enqueue("/api/sales",org,init);setCart({});setMessage("Нет интернета: чек сохранён в очередь ("+queueSize()+")");return}
+   const sale=await api<{receipt_no:number}>("/api/sales",org,{...init,headers:{"Idempotency-Key":crypto.randomUUID()}});
    setCart({});setMessage("Чек №"+sale.receipt_no+" успешно оплачен");
   }catch(e){setMessage(e instanceof Error?e.message:"Ошибка оплаты")}finally{setBusy(false)}
  }
