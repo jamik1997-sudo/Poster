@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from .config import settings
 from .db import supabase
-from .auth import Actor, require_actor, require_roles
+from .auth import Actor, require_actor, require_roles, require_user
 
 app=FastAPI(title="Poster POS API",version="0.3.0")
 app.add_middleware(CORSMiddleware,allow_origins=settings.origins,allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
@@ -121,3 +121,29 @@ def refund_sale(sale_id:str,body:RefundIn,actor:Actor=Depends(require_actor)):
         return {"id":sale_id,"status":"refunded"}
     except Exception as exc:
         raise HTTPException(400,"Возврат не выполнен") from exc
+
+
+class BootstrapIn(BaseModel):
+    name:str=Field(min_length=2,max_length=120)
+    location_name:str=Field(default="Главная точка",min_length=2,max_length=120)
+
+@app.post("/api/bootstrap",status_code=201)
+def bootstrap_business(body:BootstrapIn,user_id:str=Depends(require_user)):
+    existing=supabase.table("memberships").select("organization_id").eq("user_id",user_id).eq("active",True).limit(1).execute().data
+    if existing: raise HTTPException(409,"Бизнес уже настроен")
+    try:
+        return supabase.schema("private").rpc("bootstrap_business",{"p_user":user_id,"p_name":body.name,"p_location":body.location_name}).execute().data
+    except Exception as exc:
+        raise HTTPException(400,"Не удалось создать бизнес") from exc
+
+class ShiftClose(BaseModel):
+    organization_id:str
+    closing_cash:int=Field(ge=0)
+
+@app.post("/api/shifts/{shift_id}/close")
+def close_shift(shift_id:str,body:ShiftClose,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    rows=supabase.table("shifts").select("id,status").eq("id",shift_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not rows or rows[0]["status"]!="open": raise HTTPException(400,"Смена уже закрыта или не найдена")
+    return supabase.table("shifts").update({"status":"closed","closing_cash":body.closing_cash,"closed_by":actor.user_id,"closed_at":"now()"}).eq("id",shift_id).execute().data[0]
