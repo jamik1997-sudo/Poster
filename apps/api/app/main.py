@@ -424,10 +424,10 @@ def platform_organization_update(organization_id:str,body:PlatformOrganizationUp
     require_platform_admin(user_id)
     data=body.model_dump(exclude_none=True)
     allowed_types={"retail","cafe","services","hybrid"}
-    allowed_plans={"trial","start","business","pro"}
+    allowed_plans={"month_1","month_6","year_1","lifetime"}
     allowed_status={"trial","active","past_due","suspended","cancelled"}
     if "business_type" in data and data["business_type"] not in allowed_types: raise HTTPException(400,"Неверный тип бизнеса")
-    if "plan_code" in data and data["plan_code"] not in allowed_plans: raise HTTPException(400,"Неверный тариф")
+    if "plan_code" in data and data["plan_code"] not in allowed_plans: raise HTTPException(400,"Неверный тариф")\n    if "plan_code" in data:\n        plan=data.pop("plan_code")\n        return supabase.rpc("set_subscription_period",{"p_org":organization_id,"p_plan":plan,"p_actor":user_id}).execute().data
     if "subscription_status" in data and data["subscription_status"] not in allowed_status: raise HTTPException(400,"Неверный статус")
     if not data: return {"ok":True}
     rows=supabase.table("organizations").update(data).eq("id",organization_id).execute().data
