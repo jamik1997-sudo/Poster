@@ -6,7 +6,10 @@ export async function api<T>(path:string,organizationId:string,init?:RequestInit
  if(!token) throw new Error("AUTH_REQUIRED");
  const url=new URL(base+path);
  url.searchParams.set("organization_id",organizationId);
- const res=await fetch(url,{...init,headers:{"Content-Type":"application/json",Authorization:"Bearer "+token,...(init?.headers||{})}});
+ const headers=new Headers(init?.headers);
+ headers.set("Authorization","Bearer "+token);
+ if(!(init?.body instanceof FormData))headers.set("Content-Type","application/json");
+ const res=await fetch(url,{...init,headers});
  if(!res.ok) throw new Error((await res.json().catch(()=>null))?.detail||"API_ERROR");
  return res.json();
 }
