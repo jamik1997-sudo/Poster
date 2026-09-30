@@ -4,3 +4,5 @@
 .formGrid{display:grid;gap:12px}.formGrid input,.formGrid select,.formRow input,.formRow select{height:42px;border:1px solid #dce3e6;border-radius:8px;padding:0 11px;background:#fff}.formRow{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.formRow input,.formRow select{min-width:150px;flex:1}.panel button:not(.primary){border:1px solid #dce3e6;background:#fff;border-radius:7px;padding:7px 11px;cursor:pointer}table button{white-space:nowrap}
 
 .tableGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px}.tableCard{min-height:90px;border:1px solid #dce3e6;border-radius:12px;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer}.tableCard.busy{border-width:2px}.kdsGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
+
+.loginSwitch{text-align:center;color:#74818a;font-size:13px;margin-top:2px}.loginSwitch a{color:#148d67;font-weight:700;text-decoration:none}.loginSwitch a:hover{text-decoration:underline}
