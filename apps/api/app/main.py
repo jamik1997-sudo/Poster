@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Depends, Header, Request
+from fastapi import FastAPI, HTTPException, Depends, Header, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from .config import settings
@@ -589,3 +589,76 @@ def appointment_create(body:AppointmentIn,actor:Actor=Depends(require_actor)):
     if conflicts: raise HTTPException(409,"Мастер занят в это время")
     values=body.model_dump(exclude={"starts_at"}); values.update({"starts_at":start.isoformat(),"ends_at":end.isoformat(),"price":services[0]["price"],"created_by":actor.user_id})
     return supabase.table("appointments").insert(values).execute().data[0]
+
+def _poster_number(value,default=0):
+    if value is None or value=="": return default
+    import re
+    text=str(value).replace("\u00a0","").replace("UZS","").replace("СУМ","").replace("шт.","").replace("кг","").replace("л","").strip()
+    text=re.sub(r"[^0-9,.-]","",text).replace(",",".")
+    try: return float(text)
+    except ValueError: return default
+
+def _poster_rows(raw:bytes,filename:str):
+    import csv,io
+    headers=[]; values=[]
+    if filename.lower().endswith(".csv"):
+        decoded=None
+        for encoding in ("utf-8-sig","utf-8","cp1251"):
+            try: decoded=raw.decode(encoding); break
+            except UnicodeDecodeError: pass
+        if decoded is None: raise HTTPException(400,"Не удалось прочитать CSV")
+        sample=decoded[:4096]
+        try: dialect=csv.Sniffer().sniff(sample,delimiters=";,\t,")
+        except csv.Error: dialect=csv.excel
+        matrix=list(csv.reader(io.StringIO(decoded),dialect))
+    elif filename.lower().endswith((".xlsx",".xlsm")):
+        from openpyxl import load_workbook
+        try:
+            sheet=load_workbook(io.BytesIO(raw),read_only=True,data_only=True).active
+            matrix=[[cell for cell in row] for row in sheet.iter_rows(values_only=True)]
+        except Exception as exc: raise HTTPException(400,"Не удалось прочитать Excel") from exc
+    else: raise HTTPException(400,"Поддерживаются CSV и XLSX")
+    matrix=[list(r) for r in matrix if any(v not in (None,"") for v in r)]
+    if not matrix: raise HTTPException(400,"Файл пуст")
+    header_index=next((i for i,r in enumerate(matrix[:20]) if any(str(v or "").strip().lower() in ("название","наименование","товар","продукт") for v in r)),0)
+    headers=[str(x or "").strip().lower() for x in matrix[header_index]]
+    aliases={"name":["название","наименование","товар","продукт"],"category":["категория","категория товара"],"type":["тип","тип товара"],"quantity":["остатки","остаток","количество","кол-во"],"cost":["себестоимость","себестоимость без ндс"],"price":["цена","цена продажи"],"unit":["ед. измерения","единица измерения","единица"],"barcode":["штрихкод","штрих-код","barcode"]}
+    indexes={key:next((headers.index(a) for a in names if a in headers),None) for key,names in aliases.items()}
+    if indexes["name"] is None: raise HTTPException(400,"Не найден столбец «Название»")
+    for row in matrix[header_index+1:]:
+        def get(key):
+            idx=indexes[key]; return row[idx] if idx is not None and idx<len(row) else None
+        name=str(get("name") or "").strip()
+        if not name or name.lower() in ("всего","итого"): continue
+        source_type=str(get("type") or "").lower()
+        product_type="ingredient" if "ингреди" in source_type else "semi_finished" if "полуфаб" in source_type else "dish" if "тех" in source_type or "блюд" in source_type else "product"
+        unit_raw=str(get("unit") or "").lower(); unit="kg" if "кг" in unit_raw else "l" if unit_raw in ("л","литр") else "pcs"
+        qty_raw=get("quantity"); qty_text=str(qty_raw or "").lower();
+        if "кг" in qty_text: unit="kg"
+        values.append({"name":name,"category":str(get("category") or "").strip(),"product_type":product_type,"quantity":_poster_number(qty_raw),"cost":round(_poster_number(get("cost"))),"price":round(_poster_number(get("price"))),"unit":unit,"barcode":str(get("barcode") or "").strip()})
+        if len(values)>5000: raise HTTPException(413,"В файле больше 5000 строк")
+    if not values: raise HTTPException(400,"Нет строк для импорта")
+    return values
+
+@app.post("/api/import/poster/preview")
+async def poster_import_preview(organization_id:str,file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if organization_id!=actor.organization_id: raise HTTPException(403)
+    raw=await file.read(10*1024*1024+1)
+    if len(raw)>10*1024*1024: raise HTTPException(413,"Максимальный размер файла 10 МБ")
+    rows=_poster_rows(raw,file.filename or "import.xlsx")
+    return {"file_name":file.filename,"rows":rows,"summary":{"total":len(rows),"products":sum(x["product_type"]=="product" for x in rows),"ingredients":sum(x["product_type"]=="ingredient" for x in rows),"categories":len({x["category"].lower() for x in rows if x["category"]})}}
+
+class PosterImportCommit(BaseModel):
+    organization_id:str
+    warehouse_id:str
+    file_name:str=Field(min_length=1,max_length=255)
+    rows:list[dict]=Field(min_length=1,max_length=5000)
+
+@app.post("/api/import/poster/commit")
+def poster_import_commit(body:PosterImportCommit,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    try:
+        return supabase.rpc("import_poster_catalog_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_rows":body.rows,"p_file_name":body.file_name,"p_actor":actor.user_id}).execute().data
+    except Exception as exc: raise HTTPException(400,"Импорт не выполнен. Проверьте файл и склад") from exc
