@@ -215,3 +215,74 @@ def dashboard_summary(actor:Actor=Depends(require_actor)):
     now=datetime.now(timezone.utc); start=datetime.combine(now.date(),time.min,tzinfo=timezone.utc)
     rows=supabase.rpc("sales_summary",{"p_org":actor.organization_id,"p_from":start.isoformat(),"p_to":now.isoformat()}).execute().data
     return rows[0] if rows else {"revenue":0,"checks":0,"refunds":0,"avg_check":0,"gross_profit":0}
+
+
+class HallIn(BaseModel):
+    organization_id:str; location_id:str; name:str
+@app.get("/api/cafe/halls")
+def cafe_halls(actor:Actor=Depends(require_actor)):
+    return supabase.table("halls").select("*,cafe_tables(*)").eq("organization_id",actor.organization_id).execute().data
+@app.post("/api/cafe/halls",status_code=201)
+def cafe_hall_create(body:HallIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    return supabase.table("halls").insert(body.model_dump()).execute().data[0]
+
+class TableIn(BaseModel):
+    organization_id:str; hall_id:str; name:str; seats:int=4
+@app.post("/api/cafe/tables",status_code=201)
+def cafe_table_create(body:TableIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    hall=supabase.table("halls").select("id").eq("id",body.hall_id).eq("organization_id",actor.organization_id).execute().data
+    if not hall: raise HTTPException(404,"Зал не найден")
+    return supabase.table("cafe_tables").insert({"hall_id":body.hall_id,"name":body.name,"seats":body.seats}).execute().data[0]
+
+class OrderIn(BaseModel):
+    organization_id:str; location_id:str; table_id:str|None=None; guest_count:int=1
+@app.get("/api/cafe/orders")
+def cafe_orders(actor:Actor=Depends(require_actor)):
+    return supabase.table("orders").select("*,order_items(*)").eq("organization_id",actor.organization_id).in_("status",["open","sent","ready"]).order("created_at").execute().data
+@app.post("/api/cafe/orders",status_code=201)
+def cafe_order_create(body:OrderIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    return supabase.table("orders").insert({"organization_id":actor.organization_id,"location_id":body.location_id,"table_id":body.table_id,"guest_count":body.guest_count,"waiter_id":actor.user_id}).execute().data[0]
+
+class OrderItemIn(BaseModel):
+    organization_id:str; product_id:str; quantity:float=Field(gt=0); modifiers:list[dict]=[]; note:str|None=None
+@app.post("/api/cafe/orders/{order_id}/items",status_code=201)
+def cafe_order_item(order_id:str,body:OrderItemIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    order=supabase.table("orders").select("id,organization_id").eq("id",order_id).eq("organization_id",actor.organization_id).execute().data
+    product=supabase.table("products").select("id,name,price").eq("id",body.product_id).eq("organization_id",actor.organization_id).eq("active",True).execute().data
+    if not order or not product: raise HTTPException(404)
+    p=product[0]; extra=sum(int(x.get("price_delta",0)) for x in body.modifiers)
+    return supabase.table("order_items").insert({"order_id":order_id,"product_id":p["id"],"name_snapshot":p["name"],"quantity":body.quantity,"unit_price":p["price"],"modifiers":body.modifiers,"note":body.note,"line_total":round(body.quantity*(p["price"]+extra))}).execute().data[0]
+
+@app.post("/api/cafe/orders/{order_id}/send")
+def cafe_send(order_id:str,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    o=supabase.table("orders").select("*").eq("id",order_id).eq("organization_id",actor.organization_id).execute().data
+    if not o: raise HTTPException(404)
+    supabase.table("order_items").update({"status":"sent"}).eq("order_id",order_id).eq("status","new").execute()
+    ticket=supabase.table("kitchen_tickets").insert({"organization_id":actor.organization_id,"location_id":o[0]["location_id"],"order_id":order_id}).execute().data[0]
+    supabase.table("orders").update({"status":"sent"}).eq("id",order_id).execute()
+    return ticket
+
+@app.get("/api/kds")
+def kds(actor:Actor=Depends(require_actor)):
+    return supabase.table("kitchen_tickets").select("*,orders(*,order_items(*))").eq("organization_id",actor.organization_id).in_("status",["new","cooking","ready"]).order("created_at").execute().data
+class KdsStatus(BaseModel):
+    organization_id:str; status:str
+@app.patch("/api/kds/{ticket_id}")
+def kds_status(ticket_id:str,body:KdsStatus,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","waiter")
+    if body.status not in ("new","cooking","ready","served"): raise HTTPException(400)
+    return supabase.table("kitchen_tickets").update({"status":body.status}).eq("id",ticket_id).eq("organization_id",actor.organization_id).execute().data[0]
+
+class ProductionIn(BaseModel):
+    organization_id:str; warehouse_id:str; product_id:str; quantity:float=Field(gt=0)
+@app.post("/api/production",status_code=201)
+def production(body:ProductionIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    did=supabase.rpc("produce_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_product":body.product_id,"p_qty":body.quantity,"p_actor":actor.user_id}).execute().data
+    return {"id":did,"status":"posted"}
