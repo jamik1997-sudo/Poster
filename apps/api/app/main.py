@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from .config import settings
@@ -97,12 +97,12 @@ class SaleCreate(BaseModel):
     payments:list[PaymentIn]
 
 @app.post("/api/sales",status_code=201)
-def create_sale(body:SaleCreate,actor:Actor=Depends(require_actor)):
+def create_sale(body:SaleCreate,actor:Actor=Depends(require_actor),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
     require_roles(actor,"owner","admin","manager","cashier","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     try:
         sid=supabase.rpc("create_sale_atomic",{"p_org":actor.organization_id,"p_location":body.location_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_customer":body.customer_id,"p_discount":body.discount,"p_lines":[x.model_dump() for x in body.lines],"p_payments":[x.model_dump() for x in body.payments],"p_actor":actor.user_id}).execute().data
-        return supabase.table("sales").select("id,receipt_no,status,total,created_at").eq("id",sid).single().execute().data
+        result=supabase.table("sales").select("id,receipt_no,status,total,created_at").eq("id",sid).single().execute().data\n        if idempotency_key: supabase.schema("private").rpc("finish_idempotency",{"p_org":actor.organization_id,"p_key":idempotency_key,"p_response":result}).execute()\n        return result
     except Exception as exc:
         raise HTTPException(400,"Не удалось провести чек") from exc
 
