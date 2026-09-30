@@ -263,7 +263,7 @@ def dashboard_summary(actor:Actor=Depends(require_actor)):
 
 
 class HallIn(BaseModel):
-    organization_id:str; location_id:str; name:str
+    organization_id:str; location_id:str; name:str=Field(min_length=1,max_length=100)
 @app.get("/api/cafe/halls")
 def cafe_halls(actor:Actor=Depends(require_actor)):
     return supabase.table("halls").select("*,cafe_tables(*)").eq("organization_id",actor.organization_id).execute().data
@@ -273,14 +273,35 @@ def cafe_hall_create(body:HallIn,actor:Actor=Depends(require_actor)):
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     return supabase.table("halls").insert(body.model_dump()).execute().data[0]
 
+class HallUpdate(BaseModel):
+    organization_id:str; name:str=Field(min_length=1,max_length=100)
+@app.patch("/api/cafe/halls/{hall_id}")
+def cafe_hall_update(hall_id:str,body:HallUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    rows=supabase.table("halls").update({"name":body.name}).eq("id",hall_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Зал не найден")
+    return rows[0]
+
 class TableIn(BaseModel):
-    organization_id:str; hall_id:str; name:str; seats:int=4
+    organization_id:str; hall_id:str; name:str=Field(min_length=1,max_length=100); seats:int=Field(default=4,ge=1,le=100)
 @app.post("/api/cafe/tables",status_code=201)
 def cafe_table_create(body:TableIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     hall=supabase.table("halls").select("id").eq("id",body.hall_id).eq("organization_id",actor.organization_id).execute().data
     if not hall: raise HTTPException(404,"Зал не найден")
     return supabase.table("cafe_tables").insert({"hall_id":body.hall_id,"name":body.name,"seats":body.seats}).execute().data[0]
+
+class TableUpdate(BaseModel):
+    organization_id:str; name:str|None=Field(default=None,min_length=1,max_length=100); seats:int|None=Field(default=None,ge=1,le=100); active:bool|None=None
+@app.patch("/api/cafe/tables/{table_id}")
+def cafe_table_update(table_id:str,body:TableUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    valid=supabase.table("cafe_tables").select("id,halls!inner(organization_id)").eq("id",table_id).eq("halls.organization_id",actor.organization_id).execute().data
+    if not valid: raise HTTPException(404,"Стол не найден")
+    data=body.model_dump(exclude={"organization_id"},exclude_none=True)
+    return supabase.table("cafe_tables").update(data).eq("id",table_id).execute().data[0]
 
 class OrderIn(BaseModel):
     organization_id:str; location_id:str; table_id:str|None=None; guest_count:int=1
@@ -290,7 +311,26 @@ def cafe_orders(actor:Actor=Depends(require_actor)):
 @app.post("/api/cafe/orders",status_code=201)
 def cafe_order_create(body:OrderIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier","waiter")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.guest_count<1 or body.guest_count>100: raise HTTPException(400,"Неверное число гостей")
+    if body.table_id:
+        table=supabase.table("cafe_tables").select("id,halls!inner(organization_id,location_id)").eq("id",body.table_id).eq("active",True).eq("halls.organization_id",actor.organization_id).eq("halls.location_id",body.location_id).execute().data
+        if not table: raise HTTPException(404,"Стол не найден")
+        occupied=supabase.table("orders").select("id").eq("table_id",body.table_id).in_("status",["open","sent","ready"]).limit(1).execute().data
+        if occupied: raise HTTPException(409,"Стол уже занят")
     return supabase.table("orders").insert({"organization_id":actor.organization_id,"location_id":body.location_id,"table_id":body.table_id,"guest_count":body.guest_count,"waiter_id":actor.user_id}).execute().data[0]
+
+class OrderUpdate(BaseModel):
+    organization_id:str; guest_count:int|None=Field(default=None,ge=1,le=100); note:str|None=Field(default=None,max_length=500)
+@app.patch("/api/cafe/orders/{order_id}")
+def cafe_order_update(order_id:str,body:OrderUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    data=body.model_dump(exclude={"organization_id"},exclude_none=True)
+    if not data: raise HTTPException(400,"Нет изменений")
+    rows=supabase.table("orders").update(data).eq("id",order_id).eq("organization_id",actor.organization_id).in_("status",["open","sent","ready"]).execute().data
+    if not rows: raise HTTPException(404,"Заказ не найден")
+    return rows[0]
 
 class OrderItemIn(BaseModel):
     organization_id:str
@@ -322,11 +362,57 @@ def cafe_order_item(order_id:str,body:OrderItemIn,actor:Actor=Depends(require_ac
     snapshot=[{"id":x["id"],"name":x["name"],"price_delta":x["price_delta"]} for x in selected]
     return supabase.table("order_items").insert({"order_id":order_id,"product_id":p["id"],"name_snapshot":p["name"],"quantity":body.quantity,"unit_price":p["price"],"modifiers":snapshot,"note":body.note,"line_total":round(body.quantity*(p["price"]+extra))}).execute().data[0]
 
+class OrderItemUpdate(BaseModel):
+    organization_id:str; quantity:float|None=Field(default=None,gt=0); note:str|None=Field(default=None,max_length=500); cancelled:bool=False
+@app.patch("/api/cafe/orders/{order_id}/items/{item_id}")
+def cafe_order_item_update(order_id:str,item_id:str,body:OrderItemUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    order=supabase.table("orders").select("id").eq("id",order_id).eq("organization_id",actor.organization_id).in_("status",["open","sent","ready"]).execute().data
+    item=supabase.table("order_items").select("id,unit_price,modifiers").eq("id",item_id).eq("order_id",order_id).execute().data
+    if not order or not item: raise HTTPException(404,"Позиция не найдена")
+    data={}
+    if body.cancelled: data["status"]="cancelled"
+    if body.quantity is not None:
+        extra=sum(int(x.get("price_delta",0)) for x in (item[0].get("modifiers") or [])); data.update({"quantity":body.quantity,"line_total":round(body.quantity*(int(item[0]["unit_price"])+extra))})
+    if body.note is not None: data["note"]=body.note
+    if not data: raise HTTPException(400,"Нет изменений")
+    return supabase.table("order_items").update(data).eq("id",item_id).execute().data[0]
+
+class OrderTransfer(BaseModel): organization_id:str; table_id:str
+@app.post("/api/cafe/orders/{order_id}/transfer")
+def cafe_order_transfer(order_id:str,body:OrderTransfer,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    try: return {"id":supabase.rpc("transfer_cafe_order_atomic",{"p_org":actor.organization_id,"p_order":order_id,"p_table":body.table_id,"p_actor":actor.user_id}).execute().data}
+    except Exception as exc: raise HTTPException(409,"Не удалось перенести заказ") from exc
+
+class OrderSplit(BaseModel): organization_id:str; item_ids:list[str]=Field(min_length=1); table_id:str|None=None
+@app.post("/api/cafe/orders/{order_id}/split",status_code=201)
+def cafe_order_split(order_id:str,body:OrderSplit,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    try: return {"id":supabase.rpc("split_cafe_order_atomic",{"p_org":actor.organization_id,"p_order":order_id,"p_item_ids":body.item_ids,"p_table":body.table_id,"p_actor":actor.user_id}).execute().data}
+    except Exception as exc: raise HTTPException(409,"Не удалось разделить заказ") from exc
+
+class OrderCancel(BaseModel): organization_id:str; reason:str=Field(min_length=2,max_length=300)
+@app.post("/api/cafe/orders/{order_id}/cancel")
+def cafe_order_cancel(order_id:str,body:OrderCancel,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    rows=supabase.table("orders").update({"status":"cancelled","note":body.reason}).eq("id",order_id).eq("organization_id",actor.organization_id).in_("status",["open","sent","ready"]).execute().data
+    if not rows: raise HTTPException(404,"Заказ не найден")
+    supabase.table("order_items").update({"status":"cancelled"}).eq("order_id",order_id).execute()
+    supabase.table("kitchen_tickets").update({"status":"cancelled"}).eq("order_id",order_id).execute()
+    return rows[0]
+
 @app.post("/api/cafe/orders/{order_id}/send")
 def cafe_send(order_id:str,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier","waiter")
     o=supabase.table("orders").select("*").eq("id",order_id).eq("organization_id",actor.organization_id).execute().data
     if not o: raise HTTPException(404)
+    existing=supabase.table("kitchen_tickets").select("*").eq("order_id",order_id).in_("status",["new","cooking","ready"]).limit(1).execute().data
+    if existing: return existing[0]
     supabase.table("order_items").update({"status":"sent"}).eq("order_id",order_id).eq("status","new").execute()
     ticket=supabase.table("kitchen_tickets").insert({"organization_id":actor.organization_id,"location_id":o[0]["location_id"],"order_id":order_id}).execute().data[0]
     supabase.table("orders").update({"status":"sent"}).eq("id",order_id).execute()
@@ -342,8 +428,14 @@ def kds_status(ticket_id:str,body:KdsStatus,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     if body.status not in ("new","cooking","ready","served"): raise HTTPException(400)
-    rows=supabase.table("kitchen_tickets").update({"status":body.status}).eq("id",ticket_id).eq("organization_id",actor.organization_id).execute().data
+    ticket=supabase.table("kitchen_tickets").select("id,order_id").eq("id",ticket_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not ticket: raise HTTPException(404,"Тикет не найден")
+    rows=supabase.table("kitchen_tickets").update({"status":body.status}).eq("id",ticket_id).execute().data
     if not rows: raise HTTPException(404,"Тикет не найден")
+    item_status={"new":"sent","cooking":"cooking","ready":"ready","served":"served"}[body.status]
+    supabase.table("order_items").update({"status":item_status}).eq("order_id",ticket[0]["order_id"]).neq("status","cancelled").execute()
+    if body.status in ("ready","served"):
+        supabase.table("orders").update({"status":"ready"}).eq("id",ticket[0]["order_id"]).execute()
     return rows[0]
 
 class ProductionIn(BaseModel):
@@ -387,6 +479,31 @@ def modifier_create(body:ModifierIn,actor:Actor=Depends(require_actor)):
     g=supabase.table("modifier_groups").select("id").eq("id",body.group_id).eq("organization_id",actor.organization_id).execute().data
     if not g: raise HTTPException(404)
     return supabase.table("modifiers").insert({"group_id":body.group_id,"name":body.name,"price_delta":body.price_delta}).execute().data[0]
+
+class ModifierUpdate(BaseModel):
+    organization_id:str; name:str|None=Field(default=None,min_length=1,max_length=100); price_delta:int|None=None; active:bool|None=None
+@app.patch("/api/modifiers/{modifier_id}")
+def modifier_update(modifier_id:str,body:ModifierUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    valid=supabase.table("modifiers").select("id,modifier_groups!inner(organization_id)").eq("id",modifier_id).eq("modifier_groups.organization_id",actor.organization_id).execute().data
+    if not valid: raise HTTPException(404,"Модификатор не найден")
+    data=body.model_dump(exclude={"organization_id"},exclude_none=True)
+    if not data: raise HTTPException(400,"Нет изменений")
+    return supabase.table("modifiers").update(data).eq("id",modifier_id).execute().data[0]
+
+class ModifierGroupUpdate(BaseModel):
+    organization_id:str; name:str|None=Field(default=None,min_length=1,max_length=100); required:bool|None=None; min_select:int|None=Field(default=None,ge=0); max_select:int|None=Field(default=None,ge=1)
+@app.patch("/api/modifiers/groups/{group_id}")
+def modifier_group_update(group_id:str,body:ModifierGroupUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    current=supabase.table("modifier_groups").select("*").eq("id",group_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not current: raise HTTPException(404,"Группа не найдена")
+    data=body.model_dump(exclude={"organization_id"},exclude_none=True)
+    minimum=int(data.get("min_select",current[0]["min_select"])); maximum=int(data.get("max_select",current[0]["max_select"]))
+    if maximum<minimum: raise HTTPException(400,"Неверные ограничения выбора")
+    return supabase.table("modifier_groups").update(data).eq("id",group_id).execute().data[0]
 
 class CafeCheckout(BaseModel):
     organization_id:str; warehouse_id:str; shift_id:str; method:str="cash"
