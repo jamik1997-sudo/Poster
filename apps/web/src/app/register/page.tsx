@@ -33,7 +33,6 @@ export default function Register(){
    }
    const signed=await supabase.auth.signInWithPassword({email,password});
    if(signed.error) throw new Error("Администратор создан. Выполните вход");
-   }
    router.replace("/dashboard"); router.refresh();
   }catch(err){setError(err instanceof Error?err.message:"Ошибка регистрации")}
   finally{setLoading(false)}
