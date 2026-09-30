@@ -1,1 +1,28 @@
-{"$schema":"https://schema.tauri.app/config/2","productName":"Poster POS Next","version":"0.1.0","identifier":"uz.poster.pos","build":{"frontendDist":"../../web/out"},"app":{"windows":[{"title":"Poster POS Next","fullscreen":true,"width":1280,"height":800}]},"bundle":{"active":true,"targets":["nsis","msi"]}}
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Poster POS Next",
+  "version": "0.1.0",
+  "identifier": "uz.poster.pos",
+  "build": {
+    "frontendDist": "../../web/out"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Poster POS Next",
+        "fullscreen": true,
+        "width": 1280,
+        "height": 800
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ]
+  }
+}
