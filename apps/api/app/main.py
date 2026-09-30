@@ -1,15 +1,15 @@
-from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from .config import settings
 from .db import supabase
 from .auth import Actor, require_actor, require_roles, require_user
 
-app=FastAPI(title="Poster POS API",version="0.3.0")
+app=FastAPI(title="Poster POS API",version="1.0.0")
 app.add_middleware(CORSMiddleware,allow_origins=settings.origins,allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
 
 @app.get("/health")
-def health(): return {"status":"ok","service":"poster-api","version":"0.3.0"}
+def health(): return {"status":"ok","service":"poster-api","version":"1.0.0"}
 
 @app.get("/api/me")
 def me(actor:Actor=Depends(require_actor)):
@@ -131,6 +131,7 @@ def refund_sale(sale_id:str,body:RefundIn,actor:Actor=Depends(require_actor)):
 class BootstrapIn(BaseModel):
     name:str=Field(min_length=2,max_length=120)
     location_name:str=Field(default="Главная точка",min_length=2,max_length=120)
+    business_type:str="retail"
 
 class FirstAdminIn(BaseModel):
     email:str=Field(min_length=5,max_length=254)
@@ -168,10 +169,14 @@ def create_first_admin(body:FirstAdminIn):
 
 @app.post("/api/bootstrap",status_code=201)
 def bootstrap_business(body:BootstrapIn,user_id:str=Depends(require_user)):
+    if body.business_type not in ("retail","cafe","services","hybrid"): raise HTTPException(400,"Неверный тип бизнеса")
     existing=supabase.table("memberships").select("organization_id").eq("user_id",user_id).eq("active",True).limit(1).execute().data
     if existing: raise HTTPException(409,"Бизнес уже настроен")
     try:
-        return supabase.schema("private").rpc("bootstrap_business",{"p_user":user_id,"p_name":body.name,"p_location":body.location_name}).execute().data
+        result=supabase.schema("private").rpc("bootstrap_business",{"p_user":user_id,"p_name":body.name,"p_location":body.location_name}).execute().data
+        if result:
+            supabase.table("organizations").update({"business_type":body.business_type}).eq("id",result[0]["organization_id"]).execute()
+        return result
     except Exception as exc:
         raise HTTPException(400,"Не удалось создать бизнес") from exc
 
@@ -288,15 +293,34 @@ def cafe_order_create(body:OrderIn,actor:Actor=Depends(require_actor)):
     return supabase.table("orders").insert({"organization_id":actor.organization_id,"location_id":body.location_id,"table_id":body.table_id,"guest_count":body.guest_count,"waiter_id":actor.user_id}).execute().data[0]
 
 class OrderItemIn(BaseModel):
-    organization_id:str; product_id:str; quantity:float=Field(gt=0); modifiers:list[dict]=[]; note:str|None=None
+    organization_id:str
+    product_id:str
+    quantity:float=Field(gt=0)
+    modifier_ids:list[str]=Field(default_factory=list)
+    note:str|None=None
 @app.post("/api/cafe/orders/{order_id}/items",status_code=201)
 def cafe_order_item(order_id:str,body:OrderItemIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier","waiter")
-    order=supabase.table("orders").select("id,organization_id").eq("id",order_id).eq("organization_id",actor.organization_id).execute().data
+    if body.organization_id != actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    order=supabase.table("orders").select("id,organization_id,status").eq("id",order_id).eq("organization_id",actor.organization_id).execute().data
     product=supabase.table("products").select("id,name,price").eq("id",body.product_id).eq("organization_id",actor.organization_id).eq("active",True).execute().data
     if not order or not product: raise HTTPException(404)
-    p=product[0]; extra=sum(int(x.get("price_delta",0)) for x in body.modifiers)
-    return supabase.table("order_items").insert({"order_id":order_id,"product_id":p["id"],"name_snapshot":p["name"],"quantity":body.quantity,"unit_price":p["price"],"modifiers":body.modifiers,"note":body.note,"line_total":round(body.quantity*(p["price"]+extra))}).execute().data[0]
+    if order[0]["status"] not in ("open","sent"): raise HTTPException(409,"Заказ уже закрыт")
+    selected=[]
+    if body.modifier_ids:
+        selected=supabase.table("modifiers").select("id,name,price_delta,group_id,modifier_groups!inner(organization_id,min_select,max_select,required)").in_("id",body.modifier_ids).eq("active",True).eq("modifier_groups.organization_id",actor.organization_id).execute().data
+        if len(selected)!=len(set(body.modifier_ids)): raise HTTPException(400,"Недопустимый модификатор")
+        linked=supabase.table("product_modifier_groups").select("group_id").eq("product_id",body.product_id).execute().data
+        allowed={x["group_id"] for x in linked}
+        if any(x["group_id"] not in allowed for x in selected): raise HTTPException(400,"Модификатор не привязан к товару")
+    linked_groups=supabase.table("product_modifier_groups").select("group_id,modifier_groups(required,min_select,max_select)").eq("product_id",body.product_id).execute().data
+    counts={g:sum(1 for x in selected if x["group_id"]==g) for g in {x["group_id"] for x in selected}}
+    for link in linked_groups:
+        cfg=link.get("modifier_groups") or {}; count=counts.get(link["group_id"],0)
+        if count<int(cfg.get("min_select") or 0) or count>int(cfg.get("max_select") or 1): raise HTTPException(400,"Неверное количество модификаторов")
+    p=product[0]; extra=sum(int(x["price_delta"]) for x in selected)
+    snapshot=[{"id":x["id"],"name":x["name"],"price_delta":x["price_delta"]} for x in selected]
+    return supabase.table("order_items").insert({"order_id":order_id,"product_id":p["id"],"name_snapshot":p["name"],"quantity":body.quantity,"unit_price":p["price"],"modifiers":snapshot,"note":body.note,"line_total":round(body.quantity*(p["price"]+extra))}).execute().data[0]
 
 @app.post("/api/cafe/orders/{order_id}/send")
 def cafe_send(order_id:str,actor:Actor=Depends(require_actor)):
@@ -316,8 +340,11 @@ class KdsStatus(BaseModel):
 @app.patch("/api/kds/{ticket_id}")
 def kds_status(ticket_id:str,body:KdsStatus,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","waiter")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
     if body.status not in ("new","cooking","ready","served"): raise HTTPException(400)
-    return supabase.table("kitchen_tickets").update({"status":body.status}).eq("id",ticket_id).eq("organization_id",actor.organization_id).execute().data[0]
+    rows=supabase.table("kitchen_tickets").update({"status":body.status}).eq("id",ticket_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Тикет не найден")
+    return rows[0]
 
 class ProductionIn(BaseModel):
     organization_id:str; warehouse_id:str; product_id:str; quantity:float=Field(gt=0)
@@ -336,6 +363,7 @@ def recipes(actor:Actor=Depends(require_actor)):
 @app.put("/api/recipes/{product_id}")
 def recipe_save(product_id:str,body:RecipeSave,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
     rid=supabase.rpc("save_recipe_atomic",{"p_org":actor.organization_id,"p_product":product_id,"p_items":body.items,"p_actor":actor.user_id}).execute().data
     return {"id":rid}
 
@@ -347,12 +375,15 @@ def modifiers(actor:Actor=Depends(require_actor)):
 @app.post("/api/modifiers/groups",status_code=201)
 def modifier_group(body:ModifierGroupIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.min_select<0 or body.max_select<body.min_select: raise HTTPException(400,"Неверные ограничения выбора")
     return supabase.table("modifier_groups").insert({"organization_id":actor.organization_id,"name":body.name,"required":body.required,"min_select":body.min_select,"max_select":body.max_select}).execute().data[0]
 class ModifierIn(BaseModel):
     organization_id:str; group_id:str; name:str; price_delta:int=0
 @app.post("/api/modifiers",status_code=201)
 def modifier_create(body:ModifierIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
     g=supabase.table("modifier_groups").select("id").eq("id",body.group_id).eq("organization_id",actor.organization_id).execute().data
     if not g: raise HTTPException(404)
     return supabase.table("modifiers").insert({"group_id":body.group_id,"name":body.name,"price_delta":body.price_delta}).execute().data[0]
@@ -362,6 +393,13 @@ class CafeCheckout(BaseModel):
 @app.post("/api/cafe/orders/{order_id}/checkout",status_code=201)
 def cafe_checkout(order_id:str,body:CafeCheckout,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier","waiter")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.method not in ("cash","card","mixed","other"): raise HTTPException(400,"Неверный способ оплаты")
+    order=supabase.table("orders").select("id,status,location_id").eq("id",order_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not order or order[0]["status"] not in ("open","sent","ready"): raise HTTPException(409,"Заказ нельзя оплатить")
+    warehouse=supabase.table("warehouses").select("id").eq("id",body.warehouse_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+    shift=supabase.table("shifts").select("id,location_id").eq("id",body.shift_id).eq("organization_id",actor.organization_id).eq("status","open").limit(1).execute().data
+    if not warehouse or not shift or shift[0]["location_id"]!=order[0]["location_id"]: raise HTTPException(400,"Неверный склад или смена")
     sid=supabase.rpc("checkout_order_atomic",{"p_org":actor.organization_id,"p_order":order_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_method":body.method,"p_actor":actor.user_id}).execute().data
     return supabase.table("sales").select("id,receipt_no,total,status").eq("id",sid).single().execute().data
 
@@ -427,9 +465,127 @@ def platform_organization_update(organization_id:str,body:PlatformOrganizationUp
     allowed_plans={"month_1","month_6","year_1","lifetime"}
     allowed_status={"trial","active","past_due","suspended","cancelled"}
     if "business_type" in data and data["business_type"] not in allowed_types: raise HTTPException(400,"Неверный тип бизнеса")
-    if "plan_code" in data and data["plan_code"] not in allowed_plans: raise HTTPException(400,"Неверный тариф")\n    if "plan_code" in data:\n        plan=data.pop("plan_code")\n        return supabase.rpc("set_subscription_period",{"p_org":organization_id,"p_plan":plan,"p_actor":user_id}).execute().data
+    if "plan_code" in data and data["plan_code"] not in allowed_plans: raise HTTPException(400,"Неверный тариф")
+    if "plan_code" in data:
+        plan=data.pop("plan_code")
+        return supabase.rpc("set_subscription_period",{"p_org":organization_id,"p_plan":plan,"p_actor":user_id}).execute().data
     if "subscription_status" in data and data["subscription_status"] not in allowed_status: raise HTTPException(400,"Неверный статус")
     if not data: return {"ok":True}
     rows=supabase.table("organizations").update(data).eq("id",organization_id).execute().data
     if not rows: raise HTTPException(404,"Компания не найдена")
     return rows[0]
+
+# Employees, branch access, and service appointments are backend-only writes.
+class EmployeeCreate(BaseModel):
+    organization_id:str
+    email:str=Field(min_length=5,max_length=254)
+    password:str=Field(min_length=10,max_length=128)
+    full_name:str=Field(min_length=2,max_length=120)
+    role:str
+    location_ids:list[str]=Field(default_factory=list)
+
+@app.get("/api/employees")
+def employees(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    rows=supabase.table("memberships").select("id,user_id,role,active,profiles(full_name,phone),membership_locations(location_id)").eq("organization_id",actor.organization_id).execute().data
+    return rows
+
+@app.post("/api/employees",status_code=201)
+def employee_create(body:EmployeeCreate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.role not in ("admin","manager","cashier","waiter","storekeeper"): raise HTTPException(400,"Неверная роль")
+    limits=supabase.table("organization_limits").select("max_users").eq("organization_id",actor.organization_id).single().execute().data
+    current=supabase.table("memberships").select("id",count="exact").eq("organization_id",actor.organization_id).eq("active",True).execute()
+    if limits and (current.count or len(current.data))>=limits["max_users"]: raise HTTPException(409,"Достигнут лимит сотрудников")
+    valid_locations=supabase.table("locations").select("id").eq("organization_id",actor.organization_id).in_("id",body.location_ids).execute().data if body.location_ids else []
+    if len(valid_locations)!=len(set(body.location_ids)): raise HTTPException(400,"Неверный филиал")
+    created=None
+    try:
+        created=supabase.auth.admin.create_user({"email":body.email.lower().strip(),"password":body.password,"email_confirm":True,"user_metadata":{"name":body.full_name}})
+        if not created.user: raise RuntimeError("user not created")
+        membership=supabase.table("memberships").insert({"organization_id":actor.organization_id,"user_id":str(created.user.id),"role":body.role}).execute().data[0]
+        supabase.table("profiles").upsert({"id":str(created.user.id),"full_name":body.full_name}).execute()
+        if body.location_ids: supabase.table("membership_locations").insert([{"membership_id":membership["id"],"location_id":x} for x in body.location_ids]).execute()
+        supabase.table("audit_logs").insert({"organization_id":actor.organization_id,"user_id":actor.user_id,"action":"employee.created","entity_type":"membership","entity_id":membership["id"],"details":{"role":body.role}}).execute()
+        return membership
+    except HTTPException: raise
+    except Exception as exc:
+        if created and created.user:
+            try: supabase.auth.admin.delete_user(str(created.user.id))
+            except Exception: pass
+        raise HTTPException(400,"Не удалось создать сотрудника") from exc
+
+class EmployeeUpdate(BaseModel):
+    organization_id:str
+    role:str|None=None
+    active:bool|None=None
+    location_ids:list[str]|None=None
+
+@app.patch("/api/employees/{membership_id}")
+def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    rows=supabase.table("memberships").select("id,user_id,role").eq("id",membership_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not rows: raise HTTPException(404,"Сотрудник не найден")
+    if rows[0]["role"]=="owner": raise HTTPException(409,"Владельца нельзя изменить")
+    changes={}
+    if body.role is not None:
+        if body.role not in ("admin","manager","cashier","waiter","storekeeper"): raise HTTPException(400,"Неверная роль")
+        changes["role"]=body.role
+    if body.active is not None: changes["active"]=body.active
+    if changes: supabase.table("memberships").update(changes).eq("id",membership_id).execute()
+    if body.location_ids is not None:
+        valid=supabase.table("locations").select("id").eq("organization_id",actor.organization_id).in_("id",body.location_ids).execute().data if body.location_ids else []
+        if len(valid)!=len(set(body.location_ids)): raise HTTPException(400,"Неверный филиал")
+        supabase.table("membership_locations").delete().eq("membership_id",membership_id).execute()
+        if body.location_ids: supabase.table("membership_locations").insert([{"membership_id":membership_id,"location_id":x} for x in body.location_ids]).execute()
+    return {"ok":True}
+
+class ServiceIn(BaseModel):
+    organization_id:str
+    name:str=Field(min_length=1,max_length=160)
+    duration_minutes:int=Field(ge=5,le=1440)
+    price:int=Field(ge=0)
+
+@app.get("/api/services")
+def services(actor:Actor=Depends(require_actor)):
+    return supabase.table("service_catalog").select("*").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
+
+@app.post("/api/services",status_code=201)
+def service_create(body:ServiceIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    return supabase.table("service_catalog").insert(body.model_dump()).execute().data[0]
+
+class AppointmentIn(BaseModel):
+    organization_id:str
+    location_id:str
+    service_id:str
+    staff_id:str
+    customer_id:str|None=None
+    customer_name:str=Field(min_length=1,max_length=160)
+    customer_phone:str|None=None
+    starts_at:str
+    note:str|None=None
+
+@app.get("/api/appointments")
+def appointments(date_from:str,date_to:str,actor:Actor=Depends(require_actor)):
+    return supabase.table("appointments").select("*,service_catalog(name,duration_minutes),service_staff(display_name)").eq("organization_id",actor.organization_id).gte("starts_at",date_from).lt("starts_at",date_to).order("starts_at").execute().data
+
+@app.post("/api/appointments",status_code=201)
+def appointment_create(body:AppointmentIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    from datetime import datetime,timedelta
+    try: start=datetime.fromisoformat(body.starts_at.replace("Z","+00:00"))
+    except ValueError as exc: raise HTTPException(400,"Неверное время") from exc
+    services=supabase.table("service_catalog").select("id,duration_minutes,price").eq("id",body.service_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+    staff=supabase.table("service_staff").select("id").eq("id",body.staff_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+    location=supabase.table("locations").select("id").eq("id",body.location_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+    if not services or not staff or not location: raise HTTPException(400,"Неверная услуга, мастер или филиал")
+    end=start+timedelta(minutes=services[0]["duration_minutes"])
+    conflicts=supabase.table("appointments").select("id").eq("staff_id",body.staff_id).in_("status",["booked","confirmed","in_progress"]).lt("starts_at",end.isoformat()).gt("ends_at",start.isoformat()).limit(1).execute().data
+    if conflicts: raise HTTPException(409,"Мастер занят в это время")
+    values=body.model_dump(exclude={"starts_at"}); values.update({"starts_at":start.isoformat(),"ends_at":end.isoformat(),"price":services[0]["price"],"created_by":actor.user_id})
+    return supabase.table("appointments").insert(values).execute().data[0]
