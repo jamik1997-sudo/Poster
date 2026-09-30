@@ -324,3 +324,36 @@ def cafe_checkout(order_id:str,body:CafeCheckout,actor:Actor=Depends(require_act
     require_roles(actor,"owner","admin","manager","cashier","waiter")
     sid=supabase.rpc("checkout_order_atomic",{"p_org":actor.organization_id,"p_order":order_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_method":body.method,"p_actor":actor.user_id}).execute().data
     return supabase.table("sales").select("id,receipt_no,total,status").eq("id",sid).single().execute().data
+
+
+class CafeSetup(BaseModel):
+    organization_id:str
+    location_id:str
+    hall_name:str=Field(min_length=1,max_length=100)
+    tables:int=Field(default=10,ge=1,le=100)
+@app.post("/api/cafe/setup",status_code=201)
+def cafe_setup(body:CafeSetup,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    hall=supabase.table("halls").insert({"organization_id":actor.organization_id,"location_id":body.location_id,"name":body.hall_name}).execute().data[0]
+    rows=[{"hall_id":hall["id"],"name":f"Стол {i}","seats":4} for i in range(1,body.tables+1)]
+    supabase.table("cafe_tables").insert(rows).execute()
+    return hall
+
+@app.get("/api/products/{product_id}/modifiers")
+def product_modifiers(product_id:str,actor:Actor=Depends(require_actor)):
+    links=supabase.table("product_modifier_groups").select("group_id").eq("product_id",product_id).execute().data
+    ids=[x["group_id"] for x in links]
+    if not ids:return []
+    return supabase.table("modifier_groups").select("*,modifiers(*)").eq("organization_id",actor.organization_id).in_("id",ids).execute().data
+class ProductModifierLink(BaseModel):
+    organization_id:str
+    group_ids:list[str]
+@app.put("/api/products/{product_id}/modifier-groups")
+def product_modifier_link(product_id:str,body:ProductModifierLink,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    p=supabase.table("products").select("id").eq("id",product_id).eq("organization_id",actor.organization_id).execute().data
+    if not p: raise HTTPException(404)
+    supabase.table("product_modifier_groups").delete().eq("product_id",product_id).execute()
+    if body.group_ids:supabase.table("product_modifier_groups").insert([{"product_id":product_id,"group_id":x} for x in body.group_ids]).execute()
+    return {"ok":True}
