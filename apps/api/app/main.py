@@ -147,3 +147,71 @@ def close_shift(shift_id:str,body:ShiftClose,actor:Actor=Depends(require_actor))
     rows=supabase.table("shifts").select("id,status").eq("id",shift_id).eq("organization_id",actor.organization_id).limit(1).execute().data
     if not rows or rows[0]["status"]!="open": raise HTTPException(400,"Смена уже закрыта или не найдена")
     from datetime import datetime, timezone\n    return supabase.table("shifts").update({"status":"closed","closing_cash":body.closing_cash,"closed_by":actor.user_id,"closed_at":datetime.now(timezone.utc).isoformat()}).eq("id",shift_id).execute().data[0]
+
+
+class CategoryIn(BaseModel):
+    organization_id:str
+    name:str=Field(min_length=1,max_length=120)
+
+@app.get("/api/categories")
+def categories(actor:Actor=Depends(require_actor)):
+    return supabase.table("categories").select("*").eq("organization_id",actor.organization_id).order("sort_order").order("name").execute().data
+
+@app.post("/api/categories",status_code=201)
+def create_category(body:CategoryIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    return supabase.table("categories").insert({"organization_id":actor.organization_id,"name":body.name}).execute().data[0]
+
+class ProductUpdate(BaseModel):
+    organization_id:str
+    name:str|None=None
+    price:int|None=Field(default=None,ge=0)
+    cost:int|None=Field(default=None,ge=0)
+    barcode:str|None=None
+    category_id:str|None=None
+    active:bool|None=None
+
+@app.patch("/api/products/{product_id}")
+def update_product(product_id:str,body:ProductUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    values=body.model_dump(exclude_none=True); values.pop("organization_id",None)
+    if not values: raise HTTPException(400,"Нет изменений")
+    rows=supabase.table("products").update(values).eq("id",product_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Товар не найден")
+    return rows[0]
+
+class ReceiptItem(BaseModel):
+    product_id:str
+    quantity:float=Field(gt=0)
+    unit_cost:int=Field(ge=0)
+class ReceiptIn(BaseModel):
+    organization_id:str
+    warehouse_id:str
+    supplier_id:str|None=None
+    note:str|None=None
+    items:list[ReceiptItem]
+
+@app.post("/api/stock/receipts",status_code=201)
+def create_receipt(body:ReceiptIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    if not body.items: raise HTTPException(400,"Пустой приход")
+    try:
+        did=supabase.rpc("post_stock_receipt_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_supplier":body.supplier_id,"p_note":body.note,"p_items":[x.model_dump() for x in body.items],"p_actor":actor.user_id}).execute().data
+        return {"id":did,"status":"posted"}
+    except Exception as exc: raise HTTPException(400,"Не удалось провести приход") from exc
+
+@app.get("/api/sales/{sale_id}")
+def sale_detail(sale_id:str,actor:Actor=Depends(require_actor)):
+    rows=supabase.table("sales").select("*,sale_items(*),payments(*)").eq("id",sale_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not rows: raise HTTPException(404,"Чек не найден")
+    return rows[0]
+
+@app.get("/api/dashboard/summary")
+def dashboard_summary(actor:Actor=Depends(require_actor)):
+    from datetime import datetime,time,timezone
+    now=datetime.now(timezone.utc); start=datetime.combine(now.date(),time.min,tzinfo=timezone.utc)
+    rows=supabase.rpc("sales_summary",{"p_org":actor.organization_id,"p_from":start.isoformat(),"p_to":now.isoformat()}).execute().data
+    return rows[0] if rows else {"revenue":0,"checks":0,"refunds":0,"avg_check":0,"gross_profit":0}
