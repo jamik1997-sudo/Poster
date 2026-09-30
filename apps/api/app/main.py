@@ -146,4 +146,4 @@ def close_shift(shift_id:str,body:ShiftClose,actor:Actor=Depends(require_actor))
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     rows=supabase.table("shifts").select("id,status").eq("id",shift_id).eq("organization_id",actor.organization_id).limit(1).execute().data
     if not rows or rows[0]["status"]!="open": raise HTTPException(400,"Смена уже закрыта или не найдена")
-    return supabase.table("shifts").update({"status":"closed","closing_cash":body.closing_cash,"closed_by":actor.user_id,"closed_at":"now()"}).eq("id",shift_id).execute().data[0]
+    from datetime import datetime, timezone\n    return supabase.table("shifts").update({"status":"closed","closing_cash":body.closing_cash,"closed_by":actor.user_id,"closed_at":datetime.now(timezone.utc).isoformat()}).eq("id",shift_id).execute().data[0]
