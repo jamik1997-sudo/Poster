@@ -10,7 +10,7 @@
 - PWA
 - offline-first касса
 - русский и узбекский интерфейс
-- отдельная PostgreSQL/Supabase база (подключается позже)
+- отдельная PostgreSQL/Supabase база
 
 ## Модули
 - Dashboard
@@ -30,13 +30,11 @@
 ## Архитектура
 Monorepo:
 - apps/web — Next.js Web Admin + PWA
+- apps/api — FastAPI backend
 - apps/desktop — Tauri Windows POS
 - packages/core — бизнес-логика и типы
 - packages/db — схема БД и слой данных
 - packages/ui — общие UI-компоненты
 - docs — спецификации
 
-Backend/database provider изолирован интерфейсами, поэтому Supabase можно подключить позднее без переписывания UI и бизнес-логики.
-
-## Статус
-Начальная архитектура. База Supabase намеренно пока не подключена.
+Backend: FastAPI / Render. Database/Auth/Storage: Supabase. Web: Vercel.
