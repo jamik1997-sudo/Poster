@@ -132,6 +132,40 @@ class BootstrapIn(BaseModel):
     name:str=Field(min_length=2,max_length=120)
     location_name:str=Field(default="Главная точка",min_length=2,max_length=120)
 
+class FirstAdminIn(BaseModel):
+    email:str=Field(min_length=5,max_length=254)
+    password:str=Field(min_length=8,max_length=128)
+    name:str=Field(min_length=2,max_length=120)
+    location_name:str=Field(default="Главная точка",min_length=2,max_length=120)
+
+@app.post("/api/bootstrap/first-admin",status_code=201)
+def create_first_admin(body:FirstAdminIn):
+    # One-time setup only: once any membership exists this route is permanently closed.
+    existing=supabase.table("memberships").select("id",count="exact").limit(1).execute()
+    if (existing.count or 0)>0 or existing.data:
+        raise HTTPException(409,"Главный администратор уже создан")
+    try:
+        created=supabase.auth.admin.create_user({
+            "email":body.email,
+            "password":body.password,
+            "email_confirm":True,
+            "user_metadata":{"name":"Главный администратор"}
+        })
+        user=created.user
+        if not user: raise RuntimeError("Пользователь не создан")
+        try:
+            result=supabase.schema("private").rpc("bootstrap_business",{
+                "p_user":str(user.id),"p_name":body.name,"p_location":body.location_name
+            }).execute().data
+        except Exception:
+            supabase.auth.admin.delete_user(str(user.id))
+            raise
+        return {"ok":True,"user_id":str(user.id),"business":result}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400,"Не удалось создать главного администратора") from exc
+
 @app.post("/api/bootstrap",status_code=201)
 def bootstrap_business(body:BootstrapIn,user_id:str=Depends(require_user)):
     existing=supabase.table("memberships").select("organization_id").eq("user_id",user_id).eq("active",True).limit(1).execute().data
