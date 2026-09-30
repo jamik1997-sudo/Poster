@@ -292,7 +292,7 @@ class RecipeSave(BaseModel):
     organization_id:str; items:list[dict]
 @app.get("/api/recipes")
 def recipes(actor:Actor=Depends(require_actor)):
-    return supabase.table("recipes").select("id,product_id,products(name),recipe_items(id,ingredient_id,quantity,products!recipe_items_ingredient_id_fkey(name))").eq("organization_id",actor.organization_id).execute().data
+    return supabase.table("recipes").select("id,product_id,products!inner(name,organization_id),recipe_items(id,ingredient_id,quantity,products!recipe_items_ingredient_id_fkey(name))").eq("products.organization_id",actor.organization_id).execute().data
 @app.put("/api/recipes/{product_id}")
 def recipe_save(product_id:str,body:RecipeSave,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","storekeeper")
