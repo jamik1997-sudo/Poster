@@ -1,7 +1,3 @@
 {
-  "buildCommand": "npm run build --workspace=@poster/web",
-  "devCommand": "npm run dev --workspace=@poster/web",
-  "installCommand": "npm install",
-  "framework": "nextjs",
-  "outputDirectory": "apps/web/.next"
+  "framework": "nextjs"
 }
