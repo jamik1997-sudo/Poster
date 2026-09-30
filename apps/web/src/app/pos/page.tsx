@@ -20,7 +20,7 @@ export default function Pos(){
    const location=setup.locations[0]; if(!location)throw new Error("Нет торговой точки");
    const warehouse=setup.warehouses.find(w=>w.location_id===location.id)||setup.warehouses[0]; if(!warehouse)throw new Error("Нет склада");
    let shift=setup.open_shifts.find(s=>s.location_id===location.id);
-   if(!shift) shift=await api<{id:string}>("/api/shifts",org,{method:"POST",body:JSON.stringify({organization_id:org,location_id:location.id,opening_cash:0})});
+   if(!shift) shift=await api<{id:string;location_id:string}>("/api/shifts",org,{method:"POST",body:JSON.stringify({organization_id:org,location_id:location.id,opening_cash:0})});
    const lines=products.filter(p=>cart[p.id]).map(p=>({product_id:p.id,quantity:cart[p.id],discount:0}));
    const init={method:"POST",body:JSON.stringify({organization_id:org,location_id:location.id,warehouse_id:warehouse.id,shift_id:shift.id,discount:0,lines,payments:[{method:"cash",amount:total}]})};
    if(!navigator.onLine){enqueue("/api/sales",org,init);setCart({});setMessage("Нет интернета: чек сохранён в очередь ("+queueSize()+")");return}
