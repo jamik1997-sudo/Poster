@@ -101,7 +101,7 @@ def create_sale(body:SaleCreate,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     try:
-        sid=supabase.rpc("create_sale_atomic",{"p_org":actor.organization_id,"p_location":body.location_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_customer":body.customer_id,"p_discount":body.discount,"p_lines":[x.model_dump() for x in body.lines],"p_payments":[x.model_dump() for x in body.payments]}).execute().data
+        sid=supabase.rpc("create_sale_atomic",{"p_org":actor.organization_id,"p_location":body.location_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_customer":body.customer_id,"p_discount":body.discount,"p_lines":[x.model_dump() for x in body.lines],"p_payments":[x.model_dump() for x in body.payments],"p_actor":actor.user_id}).execute().data
         return supabase.table("sales").select("id,receipt_no,status,total,created_at").eq("id",sid).single().execute().data
     except Exception as exc:
         raise HTTPException(400,"Не удалось провести чек") from exc
@@ -117,7 +117,7 @@ def refund_sale(sale_id:str,body:RefundIn,actor:Actor=Depends(require_actor)):
     sale=supabase.table("sales").select("organization_id").eq("id",sale_id).single().execute().data
     if not sale or sale["organization_id"]!=actor.organization_id: raise HTTPException(404,"Чек не найден")
     try:
-        supabase.rpc("refund_sale_atomic",{"p_sale":sale_id,"p_warehouse":body.warehouse_id}).execute()
+        supabase.rpc("refund_sale_atomic",{"p_sale":sale_id,"p_warehouse":body.warehouse_id,"p_actor":actor.user_id}).execute()
         return {"id":sale_id,"status":"refunded"}
     except Exception as exc:
         raise HTTPException(400,"Возврат не выполнен") from exc
