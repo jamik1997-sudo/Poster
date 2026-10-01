@@ -1,0 +1,12 @@
+create index if not exists appointments_created_by_idx on public.appointments(created_by);
+create index if not exists appointments_customer_idx on public.appointments(customer_id);
+create index if not exists appointments_location_idx on public.appointments(location_id);
+create index if not exists appointments_sale_idx on public.appointments(sale_id);
+create index if not exists appointments_service_idx on public.appointments(service_id);
+create index if not exists data_imports_created_by_idx on public.data_imports(created_by);
+create index if not exists data_imports_organization_idx on public.data_imports(organization_id);
+create index if not exists employee_invites_invited_by_idx on public.employee_invites(invited_by);
+create index if not exists membership_locations_location_idx on public.membership_locations(location_id);
+create index if not exists service_catalog_organization_idx on public.service_catalog(organization_id);
+create index if not exists service_staff_membership_idx on public.service_staff(membership_id);
+create index if not exists service_staff_catalog_service_idx on public.service_staff_catalog(service_id);
