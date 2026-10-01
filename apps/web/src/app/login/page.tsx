@@ -23,6 +23,7 @@ export default function Login(){
   <label>Пароль<input type="password" required value={password} onChange={e=>setPassword(e.target.value)}/></label>
   {error&&<div className="loginError">{error}</div>}
   <button className="primary" disabled={loading}>{loading?"Вход...":"Войти"}</button>
+  <div className="loginSwitch"><Link href="/reset-password">Забыли пароль?</Link></div>
   <div className="loginSwitch">Первый запуск? <Link href="/register">Создать аккаунт владельца</Link></div>
  </form></main>
 }
