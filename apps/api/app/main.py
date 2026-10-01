@@ -47,6 +47,11 @@ def stock(actor:Actor=Depends(require_actor)):
 def sales(limit:int=100,actor:Actor=Depends(require_actor)):
     return supabase.table("sales").select("id,receipt_no,status,total,discount,created_at").eq("organization_id",actor.organization_id).order("created_at",desc=True).limit(min(limit,500)).execute().data
 
+@app.get("/api/reports/shifts")
+def report_shifts(date_from:str,date_to:str,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    return supabase.table("shifts").select("id,status,opened_at,closed_at,opening_cash,closing_cash,locations(name)").eq("organization_id",actor.organization_id).gte("opened_at",date_from).lt("opened_at",date_to).order("opened_at",desc=True).limit(500).execute().data
+
 @app.get("/api/customers")
 def customers(actor:Actor=Depends(require_actor)):
     return supabase.table("customers").select("*").eq("organization_id",actor.organization_id).order("name").execute().data
