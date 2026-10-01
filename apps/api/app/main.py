@@ -51,6 +51,14 @@ def sales(limit:int=100,actor:Actor=Depends(require_actor)):
 def customers(actor:Actor=Depends(require_actor)):
     return supabase.table("customers").select("*").eq("organization_id",actor.organization_id).order("name").execute().data
 
+class CustomerIn(BaseModel):
+    organization_id:str; name:str=Field(min_length=1,max_length=160); phone:str|None=None; birthday:str|None=None
+@app.post("/api/customers",status_code=201)
+def customer_create(body:CustomerIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    return supabase.table("customers").insert(body.model_dump(exclude_none=True)).execute().data[0]
+
 @app.get("/api/dashboard")
 def dashboard(actor:Actor=Depends(require_actor)):
     result=supabase.table("sales").select("total",count="exact").eq("organization_id",actor.organization_id).eq("status","paid").execute()
@@ -66,10 +74,38 @@ class ShiftOpen(BaseModel):
 
 @app.get("/api/setup")
 def setup(actor:Actor=Depends(require_actor)):
-    locations=supabase.table("locations").select("id,name").eq("organization_id",actor.organization_id).eq("active",True).execute().data
+    locations=supabase.table("locations").select("id,name,address").eq("organization_id",actor.organization_id).eq("active",True).execute().data
     warehouses=supabase.table("warehouses").select("id,name,location_id").eq("organization_id",actor.organization_id).eq("active",True).execute().data
     shifts=supabase.table("shifts").select("id,location_id,opened_at,opening_cash").eq("organization_id",actor.organization_id).eq("status","open").execute().data
     return {"locations":locations,"warehouses":warehouses,"open_shifts":shifts}
+
+@app.get("/api/organization")
+def organization(actor:Actor=Depends(require_actor)):
+    row=supabase.table("organizations").select("id,name,business_type,plan_code,subscription_status,subscription_ends_at,trial_ends_at").eq("id",actor.organization_id).single().execute().data
+    limits=supabase.table("organization_limits").select("max_locations,max_users,max_registers").eq("organization_id",actor.organization_id).single().execute().data
+    row["limits"]=limits; return row
+
+class LocationIn(BaseModel):
+    organization_id:str; name:str=Field(min_length=2,max_length=120); address:str|None=None
+@app.post("/api/locations",status_code=201)
+def location_create(body:LocationIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    limits=supabase.table("organization_limits").select("max_locations").eq("organization_id",actor.organization_id).single().execute().data
+    current=supabase.table("locations").select("id",count="exact").eq("organization_id",actor.organization_id).eq("active",True).execute()
+    if limits and (current.count or len(current.data))>=limits["max_locations"]: raise HTTPException(409,"Достигнут лимит филиалов")
+    return supabase.table("locations").insert(body.model_dump(exclude_none=True)).execute().data[0]
+
+class WarehouseIn(BaseModel):
+    organization_id:str; location_id:str|None=None; name:str=Field(min_length=2,max_length=120)
+@app.post("/api/warehouses",status_code=201)
+def warehouse_create(body:WarehouseIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.location_id:
+        valid=supabase.table("locations").select("id").eq("id",body.location_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+        if not valid: raise HTTPException(400,"Филиал не найден")
+    return supabase.table("warehouses").insert(body.model_dump(exclude_none=True)).execute().data[0]
 
 @app.post("/api/shifts",status_code=201)
 def open_shift(body:ShiftOpen,actor:Actor=Depends(require_actor)):
@@ -248,6 +284,48 @@ def create_receipt(body:ReceiptIn,actor:Actor=Depends(require_actor)):
         return {"id":did,"status":"posted"}
     except Exception as exc: raise HTTPException(400,"Не удалось провести приход") from exc
 
+class SupplierIn(BaseModel):
+    organization_id:str; name:str=Field(min_length=1,max_length=160); phone:str|None=None; note:str|None=None
+@app.get("/api/suppliers")
+def suppliers(actor:Actor=Depends(require_actor)):
+    return supabase.table("suppliers").select("*").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
+@app.post("/api/suppliers",status_code=201)
+def supplier_create(body:SupplierIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    return supabase.table("suppliers").insert(body.model_dump(exclude_none=True)).execute().data[0]
+
+class StockOperationIn(BaseModel):
+    organization_id:str; operation:str; warehouse_id:str; destination_warehouse_id:str|None=None; note:str|None=None; items:list[dict]=Field(min_length=1,max_length=500)
+@app.post("/api/stock/operations",status_code=201)
+def stock_operation(body:StockOperationIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.operation not in ("transfer","writeoff"): raise HTTPException(400,"Неверная операция")
+    try:
+        did=supabase.rpc("post_stock_operation_atomic",{"p_org":actor.organization_id,"p_type":body.operation,"p_warehouse":body.warehouse_id,"p_destination":body.destination_warehouse_id,"p_note":body.note,"p_items":body.items,"p_actor":actor.user_id}).execute().data
+        return {"id":did,"status":"posted"}
+    except Exception as exc: raise HTTPException(400,"Операция не проведена: проверьте остатки") from exc
+
+class InventoryPostIn(BaseModel):
+    organization_id:str; warehouse_id:str; note:str|None=None; items:list[dict]=Field(min_length=1,max_length=1000)
+@app.post("/api/stock/inventory",status_code=201)
+def inventory_post(body:InventoryPostIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    try:
+        did=supabase.rpc("post_inventory_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_note":body.note,"p_items":body.items,"p_actor":actor.user_id}).execute().data
+        return {"id":did,"status":"posted"}
+    except Exception as exc: raise HTTPException(400,"Инвентаризация не проведена") from exc
+
+@app.get("/api/stock/documents")
+def stock_documents(limit:int=100,actor:Actor=Depends(require_actor)):
+    return supabase.table("stock_docs").select("*,warehouses!stock_docs_warehouse_id_fkey(name),stock_doc_items(quantity,unit_cost,products(name))").eq("organization_id",actor.organization_id).order("created_at",desc=True).limit(min(limit,500)).execute().data
+
+@app.get("/api/stock/movements")
+def stock_movements(limit:int=200,actor:Actor=Depends(require_actor)):
+    return supabase.table("stock_movements").select("id,movement_type,quantity,unit_cost,created_at,note,products(name),warehouses(name)").eq("organization_id",actor.organization_id).order("created_at",desc=True).limit(min(limit,1000)).execute().data
+
 @app.get("/api/sales/{sale_id}")
 def sale_detail(sale_id:str,actor:Actor=Depends(require_actor)):
     rows=supabase.table("sales").select("*,sale_items(*),payments(*)").eq("id",sale_id).eq("organization_id",actor.organization_id).limit(1).execute().data
@@ -260,6 +338,23 @@ def dashboard_summary(actor:Actor=Depends(require_actor)):
     now=datetime.now(timezone.utc); start=datetime.combine(now.date(),time.min,tzinfo=timezone.utc)
     rows=supabase.rpc("sales_summary",{"p_org":actor.organization_id,"p_from":start.isoformat(),"p_to":now.isoformat()}).execute().data
     return rows[0] if rows else {"revenue":0,"checks":0,"refunds":0,"avg_check":0,"gross_profit":0}
+
+@app.get("/api/reports/summary")
+def report_summary(date_from:str,date_to:str,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    rows=supabase.rpc("sales_summary",{"p_org":actor.organization_id,"p_from":date_from,"p_to":date_to}).execute().data
+    summary=rows[0] if rows else {"revenue":0,"checks":0,"refunds":0,"avg_check":0,"gross_profit":0}
+    items=supabase.table("sale_items").select("product_id,name_snapshot,quantity,line_total,sales!inner(organization_id,status,created_at)").eq("sales.organization_id",actor.organization_id).eq("sales.status","paid").gte("sales.created_at",date_from).lt("sales.created_at",date_to).execute().data
+    grouped={}
+    for item in items:
+        key=item["product_id"]; row=grouped.setdefault(key,{"name":item["name_snapshot"],"quantity":0,"revenue":0})
+        row["quantity"]+=float(item["quantity"]); row["revenue"]+=int(item["line_total"])
+    summary["top_products"]=sorted(grouped.values(),key=lambda x:x["revenue"],reverse=True)[:20]
+    methods=supabase.table("payments").select("method,amount,sales!inner(organization_id,status,created_at)").eq("sales.organization_id",actor.organization_id).eq("sales.status","paid").gte("sales.created_at",date_from).lt("sales.created_at",date_to).execute().data
+    payment_totals={}
+    for payment in methods: payment_totals[payment["method"]]=payment_totals.get(payment["method"],0)+int(payment["amount"])
+    summary["payments"]=[{"method":k,"amount":v} for k,v in payment_totals.items()]
+    return summary
 
 
 class HallIn(BaseModel):
@@ -685,6 +780,33 @@ class AppointmentIn(BaseModel):
     customer_phone:str|None=None
     starts_at:str
     note:str|None=None
+
+class ServiceStaffIn(BaseModel):
+    organization_id:str; membership_id:str; display_name:str=Field(min_length=1,max_length=160); service_ids:list[str]=Field(default_factory=list)
+@app.get("/api/service-staff")
+def service_staff(actor:Actor=Depends(require_actor)):
+    return supabase.table("service_staff").select("*,memberships!inner(organization_id),service_staff_catalog(service_id)").eq("organization_id",actor.organization_id).eq("active",True).order("display_name").execute().data
+@app.post("/api/service-staff",status_code=201)
+def service_staff_create(body:ServiceStaffIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    membership=supabase.table("memberships").select("id").eq("id",body.membership_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+    services=supabase.table("service_catalog").select("id").eq("organization_id",actor.organization_id).in_("id",body.service_ids).execute().data if body.service_ids else []
+    if not membership or len(services)!=len(set(body.service_ids)): raise HTTPException(400,"Неверный сотрудник или услуга")
+    row=supabase.table("service_staff").insert({"organization_id":actor.organization_id,"membership_id":body.membership_id,"display_name":body.display_name}).execute().data[0]
+    if body.service_ids: supabase.table("service_staff_catalog").insert([{"staff_id":row["id"],"service_id":x} for x in body.service_ids]).execute()
+    return row
+
+class AppointmentUpdate(BaseModel):
+    organization_id:str; status:str
+@app.patch("/api/appointments/{appointment_id}")
+def appointment_update(appointment_id:str,body:AppointmentUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.status not in ("booked","confirmed","in_progress","completed","cancelled","no_show"): raise HTTPException(400,"Неверный статус")
+    rows=supabase.table("appointments").update({"status":body.status}).eq("id",appointment_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Запись не найдена")
+    return rows[0]
 
 @app.get("/api/appointments")
 def appointments(date_from:str,date_to:str,actor:Actor=Depends(require_actor)):
