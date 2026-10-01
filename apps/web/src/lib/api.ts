@@ -13,6 +13,18 @@ export async function api<T>(path:string,organizationId:string,init?:RequestInit
  if(!res.ok) throw new Error((await res.json().catch(()=>null))?.detail||"API_ERROR");
  return res.json();
 }
+export async function apiBlob(path:string,organizationId:string):Promise<{blob:Blob;filename:string}>{
+ const {data}=await supabase.auth.getSession();
+ const token=data.session?.access_token;
+ if(!token) throw new Error("AUTH_REQUIRED");
+ const url=new URL(base+path);
+ url.searchParams.set("organization_id",organizationId);
+ const res=await fetch(url,{headers:{Authorization:"Bearer "+token}});
+ if(!res.ok) throw new Error((await res.json().catch(()=>null))?.detail||"API_ERROR");
+ const disposition=res.headers.get("Content-Disposition")||"";
+ const filename=disposition.match(/filename="?([^";]+)"?/i)?.[1]||"poster-backup.zip";
+ return {blob:await res.blob(),filename};
+}
 export async function getContext(){
  const {data,error}=await supabase.rpc("my_context");
  if(error) throw error;

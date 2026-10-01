@@ -1,12 +1,18 @@
+import io
+import json
+import zipfile
+from datetime import datetime, timezone
+
 from fastapi import FastAPI, HTTPException, Depends, Header, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from .config import settings
 from .db import supabase
 from .auth import Actor, require_actor, require_roles, require_user
 
 app=FastAPI(title="Poster POS API",version="1.0.0")
-app.add_middleware(CORSMiddleware,allow_origins=settings.origins,allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
+app.add_middleware(CORSMiddleware,allow_origins=settings.origins,allow_credentials=True,allow_methods=["*"],allow_headers=["*"],expose_headers=["Content-Disposition"])
 
 @app.get("/health")
 def health(): return {"status":"ok","service":"poster-api","version":"1.0.0"}
@@ -14,6 +20,81 @@ def health(): return {"status":"ok","service":"poster-api","version":"1.0.0"}
 @app.get("/api/me")
 def me(actor:Actor=Depends(require_actor)):
     return {"user_id":actor.user_id,"organization_id":actor.organization_id,"role":actor.role}
+
+def _backup_org_rows(table:str,organization_id:str,columns:str="*"):
+    rows=[]
+    offset=0
+    page_size=1000
+    while True:
+        page=supabase.table(table).select(columns).eq("organization_id",organization_id).range(offset,offset+page_size-1).execute().data or []
+        rows.extend(page)
+        if len(page)<page_size: break
+        offset+=page_size
+    return rows
+
+def _backup_related_rows(table:str,column:str,ids:list[str],columns:str="*"):
+    rows=[]
+    for offset in range(0,len(ids),200):
+        rows.extend(supabase.table(table).select(columns).in_(column,ids[offset:offset+200]).execute().data or [])
+    return rows
+
+@app.get("/api/backups/download")
+def download_backup(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    organization_id=actor.organization_id
+    direct_tables={
+        "organization_limits":"*","organization_settings":"*","locations":"*","warehouses":"*",
+        "categories":"*","products":"*","suppliers":"*","stock_docs":"*","stock_movements":"*",
+        "inventory_docs":"*","production_docs":"*","shifts":"*","cash_movements":"*","sales":"*",
+        "customers":"*","customer_groups":"*","customer_group_members":"*","loyalty_programs":"*",
+        "promotions":"*","promotion_exclusions":"*","halls":"*","orders":"*","kitchen_tickets":"*",
+        "modifier_groups":"*","memberships":"*","job_roles":"*","registers":"*","service_catalog":"*",
+        "service_staff":"*","appointments":"*","data_imports":"*","audit_logs":"*",
+        "integrations":"id,organization_id,provider,account_label,enabled,created_at,updated_at",
+    }
+    try:
+        organization=supabase.table("organizations").select("*").eq("id",organization_id).single().execute().data
+        data={"organizations":[organization] if organization else []}
+        for table,columns in direct_tables.items():
+            data[table]=_backup_org_rows(table,organization_id,columns)
+
+        related={
+            "cafe_tables":("hall_id",[x["id"] for x in data["halls"]]),
+            "stock_doc_items":("document_id",[x["id"] for x in data["stock_docs"]]),
+            "inventory_items":("inventory_id",[x["id"] for x in data["inventory_docs"]]),
+            "sale_items":("sale_id",[x["id"] for x in data["sales"]]),
+            "payments":("sale_id",[x["id"] for x in data["sales"]]),
+            "order_items":("order_id",[x["id"] for x in data["orders"]]),
+            "modifiers":("group_id",[x["id"] for x in data["modifier_groups"]]),
+            "product_modifier_groups":("product_id",[x["id"] for x in data["products"]]),
+            "recipes":("product_id",[x["id"] for x in data["products"]]),
+            "membership_locations":("membership_id",[x["id"] for x in data["memberships"]]),
+            "service_staff_catalog":("staff_id",[x["id"] for x in data["service_staff"]]),
+            "stock_balances":("warehouse_id",[x["id"] for x in data["warehouses"]]),
+        }
+        for table,(column,ids) in related.items(): data[table]=_backup_related_rows(table,column,ids)
+        data["recipe_items"]=_backup_related_rows("recipe_items","recipe_id",[x["id"] for x in data["recipes"]])
+        data["profiles"]=_backup_related_rows("profiles","id",list({x["user_id"] for x in data["memberships"]}),"id,full_name,phone,created_at")
+    except Exception as exc:
+        raise HTTPException(500,"Не удалось сформировать резервную копию") from exc
+
+    created_at=datetime.now(timezone.utc)
+    manifest={
+        "format":"poster-pos-backup","version":1,"created_at":created_at.isoformat(),
+        "organization_id":organization_id,"contains_secrets":False,
+        "tables":{table:len(rows) for table,rows in data.items()},
+    }
+    archive=io.BytesIO()
+    with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as output:
+        output.writestr("manifest.json",json.dumps(manifest,ensure_ascii=False,indent=2,default=str))
+        output.writestr("data.json",json.dumps(data,ensure_ascii=False,separators=(",",":"),default=str))
+    body=archive.getvalue()
+    filename=f"poster-backup-{created_at.strftime('%Y%m%d-%H%M%S')}.zip"
+    try:
+        supabase.table("audit_logs").insert({"organization_id":organization_id,"user_id":actor.user_id,"action":"backup.downloaded","entity_type":"organization","entity_id":organization_id,"details":{"bytes":len(body),"rows":sum(manifest["tables"].values())}}).execute()
+    except Exception:
+        pass
+    return Response(body,media_type="application/zip",headers={"Content-Disposition":f'attachment; filename="{filename}"',"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 
 @app.get("/api/products")
 def products(actor:Actor=Depends(require_actor)):
