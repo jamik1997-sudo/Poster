@@ -17,7 +17,7 @@ def me(actor:Actor=Depends(require_actor)):
 
 @app.get("/api/products")
 def products(actor:Actor=Depends(require_actor)):
-    return supabase.table("products").select("id,name,price,cost,barcode,unit,active,category_id").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
+    return supabase.table("products").select("id,name,price,cost,barcode,unit,active,category_id,product_type").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
 
 class ProductIn(BaseModel):
     organization_id:str
@@ -27,12 +27,15 @@ class ProductIn(BaseModel):
     barcode:str|None=None
     unit:str="pcs"
     category_id:str|None=None
+    product_type:str="product"
 
 @app.post("/api/products",status_code=201)
 def create_product(body:ProductIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     if body.organization_id != actor.organization_id:
         raise HTTPException(403,"Организация не совпадает")
+    if body.product_type not in ("product","dish","ingredient","semi_finished"):
+        raise HTTPException(400,"Неверный тип позиции")
     try:
         return supabase.table("products").insert(body.model_dump(exclude_none=True)).execute().data[0]
     except Exception as exc:
@@ -257,11 +260,15 @@ class ProductUpdate(BaseModel):
     barcode:str|None=None
     category_id:str|None=None
     active:bool|None=None
+    product_type:str|None=None
+    unit:str|None=None
 
 @app.patch("/api/products/{product_id}")
 def update_product(product_id:str,body:ProductUpdate,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    if body.product_type is not None and body.product_type not in ("product","dish","ingredient","semi_finished"):
+        raise HTTPException(400,"Неверный тип позиции")
     values=body.model_dump(exclude_none=True); values.pop("organization_id",None)
     if not values: raise HTTPException(400,"Нет изменений")
     rows=supabase.table("products").update(values).eq("id",product_id).eq("organization_id",actor.organization_id).execute().data
@@ -543,12 +550,17 @@ class ProductionIn(BaseModel):
 @app.post("/api/production",status_code=201)
 def production(body:ProductionIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
     did=supabase.rpc("produce_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_product":body.product_id,"p_qty":body.quantity,"p_actor":actor.user_id}).execute().data
     return {"id":did,"status":"posted"}
 
 
+class RecipeItemIn(BaseModel):
+    ingredient_id:str
+    quantity:float=Field(gt=0,le=1000000)
 class RecipeSave(BaseModel):
-    organization_id:str; items:list[dict]
+    organization_id:str
+    items:list[RecipeItemIn]=Field(min_length=1,max_length=200)
 @app.get("/api/recipes")
 def recipes(actor:Actor=Depends(require_actor)):
     return supabase.table("recipes").select("id,product_id,products!inner(name,organization_id),recipe_items(id,ingredient_id,quantity,products!recipe_items_ingredient_id_fkey(name))").eq("products.organization_id",actor.organization_id).execute().data
@@ -556,7 +568,12 @@ def recipes(actor:Actor=Depends(require_actor)):
 def recipe_save(product_id:str,body:RecipeSave,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","storekeeper")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
-    rid=supabase.rpc("save_recipe_atomic",{"p_org":actor.organization_id,"p_product":product_id,"p_items":body.items,"p_actor":actor.user_id}).execute().data
+    ids=[x.ingredient_id for x in body.items]
+    if product_id in ids: raise HTTPException(400,"Продукт не может входить сам в себя")
+    if len(ids)!=len(set(ids)): raise HTTPException(400,"Ингредиенты не должны повторяться")
+    allowed=supabase.table("products").select("id").eq("organization_id",actor.organization_id).in_("id",[product_id,*ids]).execute().data
+    if len({x["id"] for x in allowed})!=len(set([product_id,*ids])): raise HTTPException(400,"Продукт или ингредиент не найден")
+    rid=supabase.rpc("save_recipe_atomic",{"p_org":actor.organization_id,"p_product":product_id,"p_items":[x.model_dump() for x in body.items],"p_actor":actor.user_id}).execute().data
     return {"id":rid}
 
 class ModifierGroupIn(BaseModel):
