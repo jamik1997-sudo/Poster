@@ -849,6 +849,62 @@ def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(re
         if body.location_ids: supabase.table("membership_locations").insert([{"membership_id":membership_id,"location_id":x} for x in body.location_ids]).execute()
     return {"ok":True}
 
+@app.get("/api/access/sessions")
+def access_sessions(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    return supabase.schema("private").rpc("organization_sessions",{"p_org":actor.organization_id}).execute().data
+
+@app.delete("/api/access/sessions/{session_id}")
+def access_session_revoke(session_id:str,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    removed=supabase.schema("private").rpc("revoke_organization_session",{"p_org":actor.organization_id,"p_session":session_id}).execute().data
+    if not removed: raise HTTPException(404,"Сессия не найдена")
+    return {"ok":True}
+
+class JobRoleIn(BaseModel):
+    organization_id:str; name:str=Field(min_length=1,max_length=100); role_code:str; permissions:dict=Field(default_factory=dict)
+@app.get("/api/access/roles")
+def access_roles(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    return supabase.table("job_roles").select("*").eq("organization_id",actor.organization_id).order("name").execute().data
+@app.post("/api/access/roles",status_code=201)
+def access_role_create(body:JobRoleIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.role_code not in ("admin","manager","cashier","waiter","storekeeper"): raise HTTPException(400,"Неверная базовая роль")
+    return supabase.table("job_roles").insert(body.model_dump()).execute().data[0]
+
+class RegisterIn(BaseModel):
+    organization_id:str; location_id:str; name:str=Field(min_length=1,max_length=100); code:str=Field(min_length=2,max_length=40)
+@app.get("/api/access/registers")
+def access_registers(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    return supabase.table("registers").select("*,locations(name)").eq("organization_id",actor.organization_id).order("name").execute().data
+@app.post("/api/access/registers",status_code=201)
+def access_register_create(body:RegisterIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    location=supabase.table("locations").select("id").eq("id",body.location_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+    if not location: raise HTTPException(404,"Заведение не найдено")
+    limits=supabase.table("organization_limits").select("max_registers").eq("organization_id",actor.organization_id).single().execute().data
+    current=supabase.table("registers").select("id",count="exact").eq("organization_id",actor.organization_id).eq("active",True).execute()
+    if limits and (current.count or len(current.data))>=limits["max_registers"]: raise HTTPException(409,"Достигнут лимит касс")
+    return supabase.table("registers").insert(body.model_dump()).execute().data[0]
+
+class IntegrationIn(BaseModel):
+    organization_id:str; provider:str=Field(min_length=1,max_length=80); account_label:str|None=None; enabled:bool=True; settings:dict=Field(default_factory=dict)
+@app.get("/api/access/integrations")
+def access_integrations(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    return supabase.table("integrations").select("id,provider,account_label,enabled,created_at,updated_at").eq("organization_id",actor.organization_id).order("provider").execute().data
+@app.post("/api/access/integrations",status_code=201)
+def access_integration_save(body:IntegrationIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    from datetime import datetime,timezone
+    values=body.model_dump(); values["updated_at"]=datetime.now(timezone.utc).isoformat()
+    return supabase.table("integrations").upsert(values,on_conflict="organization_id,provider").execute().data[0]
+
 class ServiceIn(BaseModel):
     organization_id:str
     name:str=Field(min_length=1,max_length=160)
