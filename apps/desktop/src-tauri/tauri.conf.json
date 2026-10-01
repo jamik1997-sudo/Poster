@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Poster POS Next",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "identifier": "uz.poster.pos",
   "build": {
     "frontendDist": "../../web/out"
@@ -22,7 +22,8 @@
       "nsis"
     ],
     "icon": [
-      "icons/icon.png"
+      "icons/icon.png",
+      "icons/icon.ico"
     ]
   }
 }

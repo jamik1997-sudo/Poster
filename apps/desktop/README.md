@@ -1,14 +1,16 @@
 # Poster Touch POS for Windows
 
-Desktop-оболочка планируется на Tauri.
+Desktop-оболочка реализована на Tauri 2.
 
 Требования:
 - полноэкранный touch UI
 - автозапуск Windows
-- offline storage
-- синхронизация
+- SQLite offline storage и идемпотентная синхронизация
 - barcode scanner
 - ESC/POS 58/80mm
 - kitchen printer
 - cash drawer
-- безопасное обновление приложения
+- NSIS-установщик Windows
+
+Сборка: `npm run build --workspace=@poster/web` с `DESKTOP_BUILD=1`, затем
+`npm run tauri --workspace=@poster/desktop -- build`.

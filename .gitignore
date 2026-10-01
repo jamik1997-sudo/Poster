@@ -8,3 +8,5 @@ __pycache__/
 !.env.example
 target/
 src-tauri/target/
+apps/web/out/
+apps/desktop/src-tauri/gen/

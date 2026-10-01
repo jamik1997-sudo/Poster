@@ -1,1 +1,3 @@
-fn main(){poster_pos_lib::run();}
+fn main() {
+    poster_pos_lib::run();
+}
