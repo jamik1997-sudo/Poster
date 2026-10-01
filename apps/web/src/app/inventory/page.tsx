@@ -1,5 +1,6 @@
 "use client";
-import{useEffect,useState}from"react";
+import{Suspense,useEffect,useState}from"react";
+import{useSearchParams}from"next/navigation";
 import{Sidebar}from"@/components/Sidebar";
 import{api,getContext}from"@/lib/api";
 type Product={id:string;name:string};
@@ -11,11 +12,13 @@ type Movement={id:string;movement_type:string;quantity:number;unit_cost:number;c
 type Supplier={id:string;name:string;phone?:string;note?:string};
 const labels:Record<string,string>={balances:"Остатки",supply:"Поставки",moving:"Перемещения",waste:"Списания",history:"Отчёт по движению",inventory:"Инвентаризации",suppliers:"Поставщики"};
 const typeName:Record<string,string>={product:"Товар",dish:"Тех. карта",ingredient:"Ингредиент",semi_finished:"Полуфабрикат"};
-export default function Page(){
+function InventoryPage(){
+ const searchParams=useSearchParams();
  const[org,setOrg]=useState(""),[tab,setTab]=useState("balances"),[products,setProducts]=useState<Product[]>([]),[stock,setStock]=useState<Stock[]>([]),[setup,setSetup]=useState<Setup>({warehouses:[]}),[movements,setMovements]=useState<Movement[]>([]),[suppliers,setSuppliers]=useState<Supplier[]>([]);
  const[warehouse,setWarehouse]=useState(""),[destination,setDestination]=useState(""),[product,setProduct]=useState(""),[qty,setQty]=useState(1),[cost,setCost]=useState(0),[lines,setLines]=useState<Line[]>([]),[note,setNote]=useState(""),[msg,setMsg]=useState(""),[search,setSearch]=useState(""),[type,setType]=useState(""),[supplierName,setSupplierName]=useState(""),[supplierPhone,setSupplierPhone]=useState("");
  async function load(o:string){const[p,s,u,m,sp]=await Promise.all([api<Product[]>("/api/products",o),api<Stock[]>("/api/stock",o),api<Setup>("/api/setup",o),api<Movement[]>("/api/stock/movements",o),api<Supplier[]>("/api/suppliers",o)]);setProducts(p);setStock(s);setSetup(u);setMovements(m);setSuppliers(sp);if(!warehouse&&u.warehouses[0])setWarehouse(u.warehouses[0].id)}
- useEffect(()=>{setTab(new URLSearchParams(window.location.search).get("tab")||"balances");getContext().then(c=>{setOrg(c.organization_id);load(c.organization_id)})},[]);
+ useEffect(()=>{getContext().then(c=>{setOrg(c.organization_id);load(c.organization_id)})},[]);
+ useEffect(()=>{setTab(searchParams.get("tab")||"balances")},[searchParams]);
  function add(){const p=products.find(x=>x.id===product);if(!p||qty<0)return;setLines(x=>[...x.filter(v=>v.product_id!==product),{product_id:product,quantity:qty,unit_cost:cost,name:p.name}]);setProduct("");setQty(1);setCost(0)}
  async function submit(){if(!lines.length||!warehouse)return;const path=tab==="supply"?"/api/stock/receipts":tab==="inventory"?"/api/stock/inventory":"/api/stock/operations";const body=tab==="supply"?{organization_id:org,warehouse_id:warehouse,note,items:lines.map(({product_id,quantity,unit_cost})=>({product_id,quantity,unit_cost}))}:tab==="inventory"?{organization_id:org,warehouse_id:warehouse,note,items:lines.map(x=>({product_id:x.product_id,actual_qty:x.quantity}))}:{organization_id:org,operation:tab==="moving"?"transfer":"writeoff",warehouse_id:warehouse,destination_warehouse_id:tab==="moving"?destination:null,note,items:lines.map(x=>({product_id:x.product_id,quantity:x.quantity}))};await api(path,org,{method:"POST",body:JSON.stringify(body)});setLines([]);setNote("");setMsg(labels[tab]+": документ проведён");await load(org)}
  async function addSupplier(){if(!supplierName)return;await api("/api/suppliers",org,{method:"POST",body:JSON.stringify({organization_id:org,name:supplierName,phone:supplierPhone||null})});setSupplierName("");setSupplierPhone("");await load(org)}
@@ -28,3 +31,4 @@ export default function Page(){
  {tab==="suppliers"&&<><article className="panel formRow"><input placeholder="Название поставщика" value={supplierName} onChange={e=>setSupplierName(e.target.value)}/><input placeholder="Телефон" value={supplierPhone} onChange={e=>setSupplierPhone(e.target.value)}/><button className="primary" onClick={addSupplier}>Добавить поставщика</button></article><article className="panel"><table><thead><tr><th>Название</th><th>Телефон</th><th>Комментарий</th></tr></thead><tbody>{suppliers.map(s=><tr key={s.id}><td><b>{s.name}</b></td><td>{s.phone||"—"}</td><td>{s.note||"—"}</td></tr>)}</tbody></table></article></>}
  </section></main>
 }
+export default function Page(){return <Suspense><InventoryPage/></Suspense>}
