@@ -162,6 +162,36 @@ def organization(actor:Actor=Depends(require_actor)):
     limits=supabase.table("organization_limits").select("max_locations,max_users,max_registers").eq("organization_id",actor.organization_id).single().execute().data
     row["limits"]=limits; return row
 
+@app.get("/api/settings")
+def organization_settings(actor:Actor=Depends(require_actor)):
+    rows=supabase.table("organization_settings").select("*").eq("organization_id",actor.organization_id).limit(1).execute().data
+    if rows: return rows[0]
+    return supabase.table("organization_settings").insert({"organization_id":actor.organization_id}).execute().data[0]
+
+class OrdersSettings(BaseModel):
+    auto_accept:bool=False; order_prefix:str=Field(default="",max_length=12); default_source:str="pos"
+class DeliverySettings(BaseModel):
+    enabled:bool=False; minimum_order:int=Field(default=0,ge=0); delivery_fee:int=Field(default=0,ge=0); radius_km:float=Field(default=0,ge=0,le=1000)
+class SecuritySettings(BaseModel):
+    require_manager_pin_for_refund:bool=True; idle_timeout_minutes:int=Field(default=30,ge=1,le=1440); require_strong_password:bool=True
+class ReceiptSettings(BaseModel):
+    paper_width:int=80; show_logo:bool=True; footer:str=Field(default="Спасибо за покупку!",max_length=300); print_automatically:bool=True
+class OrganizationSettingsIn(BaseModel):
+    organization_id:str
+    orders:OrdersSettings
+    delivery:DeliverySettings
+    security:SecuritySettings
+    receipt:ReceiptSettings
+@app.put("/api/settings")
+def organization_settings_save(body:OrganizationSettingsIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.orders.default_source not in ("pos","web","delivery"): raise HTTPException(400,"Неверный источник заказа")
+    if body.receipt.paper_width not in (58,80): raise HTTPException(400,"Поддерживается чек 58 или 80 мм")
+    from datetime import datetime,timezone
+    values=body.model_dump(); values.pop("organization_id"); values["organization_id"]=actor.organization_id; values["updated_at"]=datetime.now(timezone.utc).isoformat()
+    return supabase.table("organization_settings").upsert(values).execute().data[0]
+
 class LocationIn(BaseModel):
     organization_id:str; name:str=Field(min_length=2,max_length=120); address:str|None=None
 @app.post("/api/locations",status_code=201)
@@ -232,6 +262,10 @@ class RefundIn(BaseModel):
 def refund_sale(sale_id:str,body:RefundIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    settings=supabase.table("organization_settings").select("security").eq("organization_id",actor.organization_id).limit(1).execute().data
+    manager_confirmation=bool(settings and settings[0].get("security",{}).get("require_manager_pin_for_refund",True))
+    if manager_confirmation and actor.role not in ("owner","admin","manager"):
+        raise HTTPException(403,"Возврат должен подтвердить менеджер")
     sale=supabase.table("sales").select("organization_id").eq("id",sale_id).single().execute().data
     if not sale or sale["organization_id"]!=actor.organization_id: raise HTTPException(404,"Чек не найден")
     try:
