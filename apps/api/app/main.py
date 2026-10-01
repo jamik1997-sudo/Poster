@@ -67,6 +67,75 @@ def customer_create(body:CustomerIn,actor:Actor=Depends(require_actor)):
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     return supabase.table("customers").insert(body.model_dump(exclude_none=True)).execute().data[0]
 
+@app.get("/api/marketing")
+def marketing(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    org=actor.organization_id
+    return {
+        "groups":supabase.table("customer_groups").select("*,customer_group_members(customer_id)").eq("organization_id",org).order("created_at",desc=True).execute().data,
+        "programs":supabase.table("loyalty_programs").select("*").eq("organization_id",org).order("created_at",desc=True).execute().data,
+        "promotions":supabase.table("promotions").select("*,promotion_exclusions(id,product_id,reason,products(name))").eq("organization_id",org).order("created_at",desc=True).execute().data,
+    }
+
+class CustomerGroupIn(BaseModel):
+    organization_id:str; name:str=Field(min_length=1,max_length=120); min_spend:int=Field(default=0,ge=0); discount_percent:float=Field(default=0,ge=0,le=100)
+@app.post("/api/marketing/groups",status_code=201)
+def marketing_group_create(body:CustomerGroupIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    return supabase.table("customer_groups").insert(body.model_dump()).execute().data[0]
+
+class GroupMemberIn(BaseModel):
+    organization_id:str; customer_id:str
+@app.post("/api/marketing/groups/{group_id}/members",status_code=201)
+def marketing_group_member(group_id:str,body:GroupMemberIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    group=supabase.table("customer_groups").select("id").eq("id",group_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    customer=supabase.table("customers").select("id").eq("id",body.customer_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not group or not customer: raise HTTPException(404,"Группа или клиент не найдены")
+    return supabase.table("customer_group_members").upsert({"organization_id":actor.organization_id,"group_id":group_id,"customer_id":body.customer_id}).execute().data[0]
+
+class LoyaltyIn(BaseModel):
+    organization_id:str; name:str=Field(min_length=1,max_length=120); program_type:str; value:float=Field(gt=0,le=100); min_order:int=Field(default=0,ge=0)
+@app.post("/api/marketing/programs",status_code=201)
+def marketing_program_create(body:LoyaltyIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.program_type not in ("discount","cashback"): raise HTTPException(400,"Неверный тип программы")
+    return supabase.table("loyalty_programs").insert(body.model_dump()).execute().data[0]
+
+class PromotionIn(BaseModel):
+    organization_id:str; name:str=Field(min_length=1,max_length=160); discount_percent:float=Field(gt=0,le=100); starts_at:str|None=None; ends_at:str|None=None
+@app.post("/api/marketing/promotions",status_code=201)
+def marketing_promotion_create(body:PromotionIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    return supabase.table("promotions").insert(body.model_dump(exclude_none=True)).execute().data[0]
+
+class ExclusionIn(BaseModel):
+    organization_id:str; product_id:str; reason:str|None=None
+@app.post("/api/marketing/promotions/{promotion_id}/exclusions",status_code=201)
+def marketing_exclusion_create(promotion_id:str,body:ExclusionIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    promo=supabase.table("promotions").select("id").eq("id",promotion_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    product=supabase.table("products").select("id").eq("id",body.product_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not promo or not product: raise HTTPException(404,"Акция или товар не найдены")
+    return supabase.table("promotion_exclusions").upsert({"organization_id":actor.organization_id,"promotion_id":promotion_id,"product_id":body.product_id,"reason":body.reason}).execute().data[0]
+
+class MarketingStatusIn(BaseModel):
+    organization_id:str; active:bool
+@app.patch("/api/marketing/{entity}/{entity_id}")
+def marketing_status(entity:str,entity_id:str,body:MarketingStatusIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    table={"groups":"customer_groups","programs":"loyalty_programs","promotions":"promotions"}.get(entity)
+    if not table: raise HTTPException(404)
+    rows=supabase.table(table).update({"active":body.active}).eq("id",entity_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Запись не найдена")
+    return rows[0]
+
 @app.get("/api/dashboard")
 def dashboard(actor:Actor=Depends(require_actor)):
     result=supabase.table("sales").select("total",count="exact").eq("organization_id",actor.organization_id).eq("status","paid").execute()
