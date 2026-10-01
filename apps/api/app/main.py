@@ -41,7 +41,7 @@ def create_product(body:ProductIn,actor:Actor=Depends(require_actor)):
 @app.get("/api/stock")
 def stock(actor:Actor=Depends(require_actor)):
     warehouses=supabase.table("warehouses").select("id,name").eq("organization_id",actor.organization_id).execute().data
-    return [{"warehouse":w,"items":supabase.table("stock_balances").select("quantity,products(id,name,unit,barcode)").eq("warehouse_id",w["id"]).execute().data} for w in warehouses]
+    return [{"warehouse":w,"items":supabase.table("stock_balances").select("quantity,products(id,name,unit,barcode,product_type,cost,price,categories(name))").eq("warehouse_id",w["id"]).execute().data} for w in warehouses]
 
 @app.get("/api/sales")
 def sales(limit:int=100,actor:Actor=Depends(require_actor)):
