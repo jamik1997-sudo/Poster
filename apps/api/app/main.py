@@ -699,7 +699,11 @@ class EmployeeCreate(BaseModel):
 @app.get("/api/employees")
 def employees(actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
-    rows=supabase.table("memberships").select("id,user_id,role,active,profiles(full_name,phone),membership_locations(location_id)").eq("organization_id",actor.organization_id).execute().data
+    rows=supabase.table("memberships").select("id,user_id,role,active,membership_locations(location_id)").eq("organization_id",actor.organization_id).execute().data
+    user_ids=[row["user_id"] for row in rows]
+    profiles=supabase.table("profiles").select("id,full_name,phone").in_("id",user_ids).execute().data if user_ids else []
+    by_user={profile["id"]:profile for profile in profiles}
+    for row in rows: row["profiles"]=by_user.get(row["user_id"],{})
     return rows
 
 @app.post("/api/employees",status_code=201)
