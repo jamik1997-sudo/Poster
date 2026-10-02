@@ -96,6 +96,104 @@ def download_backup(actor:Actor=Depends(require_actor)):
         pass
     return Response(body,media_type="application/zip",headers={"Content-Disposition":f'attachment; filename="{filename}"',"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 
+_RESTORE_TABLE_ORDER=[
+    "locations","categories","suppliers","job_roles","customers","customer_groups","loyalty_programs",
+    "promotions","service_catalog","warehouses","products","registers","halls","modifier_groups",
+    "memberships","customer_group_members","promotion_exclusions","stock_docs","inventory_docs","production_docs",
+    "shifts","sales","cafe_tables","orders","service_staff","appointments","stock_doc_items","inventory_items","stock_movements",
+    "stock_balances","sale_items","payments","modifiers","product_modifier_groups","recipes",
+    "recipe_items","order_items","kitchen_tickets","membership_locations","service_staff_catalog","cash_movements",
+]
+
+def _safe_backup_zip(raw:bytes):
+    if len(raw)>25*1024*1024: raise HTTPException(413,"Файл backup больше 25 МБ")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            names=set(archive.namelist())
+            if names!={"manifest.json","data.json"}: raise HTTPException(400,"Неверный состав backup")
+            if any(x.file_size>200*1024*1024 for x in archive.infolist()): raise HTTPException(413,"Распакованный backup слишком большой")
+            manifest=json.loads(archive.read("manifest.json"))
+            data=json.loads(archive.read("data.json"))
+    except HTTPException: raise
+    except Exception as exc: raise HTTPException(400,"Повреждённый ZIP backup") from exc
+    if manifest.get("format")!="poster-pos-backup" or manifest.get("version")!=1 or not isinstance(data,dict):
+        raise HTTPException(400,"Неподдерживаемый формат backup")
+    total=0
+    for table in _RESTORE_TABLE_ORDER:
+        rows=data.get(table,[])
+        if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows): raise HTTPException(400,f"Неверные данные: {table}")
+        total+=len(rows)
+    if total>200000: raise HTTPException(413,"В backup слишком много строк")
+    return manifest,data,total
+
+@app.post("/api/backups/restore")
+def restore_backup(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner")
+    if not file.filename or not file.filename.lower().endswith(".zip"): raise HTTPException(400,"Выберите ZIP backup")
+    manifest,data,total=_safe_backup_zip(file.file.read(25*1024*1024+1))
+    organization_id=actor.organization_id
+    populated=0
+    for table in ("products","sales","orders","stock_docs","inventory_docs","customers","appointments"):
+        result=supabase.table(table).select("id",count="exact").eq("organization_id",organization_id).limit(1).execute()
+        populated+=result.count or len(result.data or [])
+    if populated:
+        raise HTTPException(409,"Восстановление разрешено только в пустую компанию")
+
+    # A new company contains an empty default location and warehouse. Remove only
+    # those bootstrap rows before restoring the original identifiers and links.
+    default_warehouses=supabase.table("warehouses").select("*").eq("organization_id",organization_id).execute().data or []
+    if default_warehouses: supabase.table("warehouses").delete().in_("id",[x["id"] for x in default_warehouses]).execute()
+    default_locations=supabase.table("locations").select("*").eq("organization_id",organization_id).execute().data or []
+    if default_locations: supabase.table("locations").delete().in_("id",[x["id"] for x in default_locations]).execute()
+
+    inserted=[]
+    skipped={"memberships":0,"membership_locations":0,"service_staff":0,"service_staff_catalog":0}
+    existing_memberships={x["id"] for x in (supabase.table("memberships").select("id").eq("organization_id",organization_id).execute().data or [])}
+    restorable_staff={x.get("id") for x in data.get("service_staff",[]) if x.get("membership_id") in existing_memberships}
+    try:
+        for table in _RESTORE_TABLE_ORDER:
+            rows=[]
+            for source in data.get(table,[]):
+                row=dict(source)
+                if table=="memberships":
+                    skipped[table]+=1
+                    continue
+                if table=="membership_locations" and row.get("membership_id") not in existing_memberships:
+                    skipped[table]+=1
+                    continue
+                if table=="service_staff" and row.get("membership_id") not in existing_memberships:
+                    skipped[table]+=1
+                    continue
+                if table=="appointments" and row.get("staff_id") not in restorable_staff:
+                    continue
+                if table=="service_staff_catalog" and row.get("staff_id") not in restorable_staff:
+                    skipped[table]+=1
+                    continue
+                if "organization_id" in row: row["organization_id"]=organization_id
+                if "created_by" in row: row["created_by"]=actor.user_id
+                if "user_id" in row and table not in ("memberships",): row["user_id"]=actor.user_id
+                rows.append(row)
+            for offset in range(0,len(rows),250):
+                batch=rows[offset:offset+250]
+                supabase.table(table).insert(batch).execute()
+                inserted.append((table,[x.get("id") for x in batch if x.get("id")]))
+        settings_rows=data.get("organization_settings",[])
+        if settings_rows:
+            row=dict(settings_rows[0]); row["organization_id"]=organization_id
+            supabase.table("organization_settings").upsert(row).execute()
+    except Exception as exc:
+        for table,ids in reversed(inserted):
+            if ids:
+                try: supabase.table(table).delete().in_("id",ids).execute()
+                except Exception: pass
+        try:
+            if default_locations: supabase.table("locations").insert(default_locations).execute()
+            if default_warehouses: supabase.table("warehouses").insert(default_warehouses).execute()
+        except Exception: pass
+        raise HTTPException(400,"Backup не восстановлен: данные не прошли проверку") from exc
+    supabase.table("audit_logs").insert({"organization_id":organization_id,"user_id":actor.user_id,"action":"backup.restored","entity_type":"organization","entity_id":organization_id,"details":{"source_created_at":manifest.get("created_at"),"rows":total,"skipped":skipped}}).execute()
+    return {"status":"restored","rows":total,"skipped":skipped}
+
 @app.get("/api/products")
 def products(actor:Actor=Depends(require_actor)):
     return supabase.table("products").select("id,name,price,cost,barcode,unit,active,category_id,product_type").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data

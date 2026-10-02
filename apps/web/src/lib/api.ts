@@ -25,6 +25,16 @@ export async function apiBlob(path:string,organizationId:string):Promise<{blob:B
  const filename=disposition.match(/filename="?([^";]+)"?/i)?.[1]||"poster-backup.zip";
  return {blob:await res.blob(),filename};
 }
+export async function apiUpload<T>(path:string,organizationId:string,file:File):Promise<T>{
+ const {data}=await supabase.auth.getSession();
+ const token=data.session?.access_token;
+ if(!token) throw new Error("AUTH_REQUIRED");
+ const url=new URL(base+path);url.searchParams.set("organization_id",organizationId);
+ const body=new FormData();body.set("file",file);
+ const res=await fetch(url,{method:"POST",headers:{Authorization:"Bearer "+token},body});
+ if(!res.ok) throw new Error((await res.json().catch(()=>null))?.detail||"API_ERROR");
+ return res.json();
+}
 export async function getContext(){
  const {data,error}=await supabase.rpc("my_context");
  if(error) throw error;
