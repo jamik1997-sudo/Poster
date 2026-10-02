@@ -8,7 +8,7 @@ type Report={revenue:number;checks:number;refunds:number;avg_check:number;gross_
 type Sale={id:string;receipt_no:number;status:string;total:number;discount:number;created_at:string};
 type Shift={id:string;status:string;opened_at:string;closed_at?:string;opening_cash:number;closing_cash?:number;locations?:{name:string}};
 const money=(n:number)=>(n||0).toLocaleString("ru-RU")+" UZS",day=(d:Date)=>d.toISOString().slice(0,10);
-const titles:Record<string,string>={sales:"Продажи",workshops:"Цехи",categories:"Категории",products:"Товары",abc:"ABC-анализ",feedback:"Отзывы",payments:"Оплаты",taxes:"Налоги",transactions:"Транзакции",cashflow:"Cash flow",shifts:"Кассовые смены",accounts:"Счета",finance_categories:"Категории",pnl:"P&L"};
+const titles:Record<string,string>={sales:"Продажи",workshops:"Цехи",categories:"Категории",products:"Товары",abc:"ABC-анализ",feedback:"Отзывы",payments:"Оплаты",taxes:"Налоги",transactions:"Транзакции",cashflow:"Cash flow",shifts:"Кассовые смены",salary:"Зарплата",accounts:"Счета",finance_categories:"Категории",pnl:"P&L"};
 const paymentNames:Record<string,string>={cash:"Наличные",card:"Карта",mixed:"Смешанная",other:"Другое"};
 function ReportsPage(){
  const params=useSearchParams(),view=(params.get("view")||"sales").replace("-","_");
@@ -27,7 +27,7 @@ function ReportsPage(){
  {view==="payments"&&<article className="posterPanel tablePanel"><table><thead><tr><th>Способ оплаты</th><th>Сумма</th><th>Доля</th></tr></thead><tbody>{data?.payments.map(x=><tr key={x.method}><td><b>{paymentNames[x.method]||x.method}</b></td><td>{money(x.amount)}</td><td>{data.revenue?(x.amount/data.revenue*100).toFixed(1):0}%</td></tr>)}</tbody></table></article>}
  {view==="transactions"&&<article className="posterPanel tablePanel"><table><thead><tr><th>Чек</th><th>Дата</th><th>Статус</th><th>Скидка</th><th>Сумма</th></tr></thead><tbody>{sales.map(x=><tr key={x.id}><td>№ {x.receipt_no}</td><td>{new Date(x.created_at).toLocaleString("ru-RU")}</td><td>{x.status}</td><td>{money(x.discount)}</td><td><b>{money(x.total)}</b></td></tr>)}</tbody></table></article>}
  {view==="shifts"&&<article className="posterPanel tablePanel"><table><thead><tr><th>Открытие</th><th>Закрытие</th><th>Заведение</th><th>Статус</th><th>В кассе при открытии</th><th>При закрытии</th></tr></thead><tbody>{shifts.map(x=><tr key={x.id}><td>{new Date(x.opened_at).toLocaleString("ru-RU")}</td><td>{x.closed_at?new Date(x.closed_at).toLocaleString("ru-RU"):"—"}</td><td>{x.locations?.name||"—"}</td><td>{x.status==="open"?"Открыта":"Закрыта"}</td><td>{money(x.opening_cash)}</td><td>{x.closing_cash==null?"—":money(x.closing_cash)}</td></tr>)}</tbody></table></article>}
- {["feedback","taxes","accounts","finance_categories"].includes(view)&&<article className="emptyState"><b>{titles[view]}</b><p>За выбранный период записей нет.</p></article>}
+ {["feedback","taxes","salary","accounts","finance_categories"].includes(view)&&<article className="emptyState"><b>{titles[view]}</b><p>За выбранный период записей нет.</p></article>}
  </section></main>
 }
 export default function Page(){return <Suspense><ReportsPage/></Suspense>}
