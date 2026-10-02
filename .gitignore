@@ -10,3 +10,4 @@ target/
 src-tauri/target/
 apps/web/out/
 apps/desktop/src-tauri/gen/
+artifacts/

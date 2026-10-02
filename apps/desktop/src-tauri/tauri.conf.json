@@ -22,7 +22,7 @@
       "nsis"
     ],
     "icon": [
-      "icons/icon.png",
+      "icons/icon-rgba.png",
       "icons/icon.ico"
     ]
   }
