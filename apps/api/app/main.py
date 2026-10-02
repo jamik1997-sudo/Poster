@@ -45,10 +45,10 @@ def download_backup(actor:Actor=Depends(require_actor)):
     direct_tables={
         "organization_limits":"*","organization_settings":"*","locations":"*","warehouses":"*",
         "categories":"*","products":"*","suppliers":"*","stock_docs":"*","stock_movements":"*",
-        "inventory_docs":"*","production_docs":"*","shifts":"*","cash_movements":"*","sales":"*",
-        "customers":"*","customer_groups":"*","customer_group_members":"*","loyalty_programs":"*",
+        "inventory_docs":"*","production_docs":"*","shifts":"*","cash_movements":"*","sales":"*","finance_categories":"*",
+        "customers":"*","gift_certificates":"*","customer_groups":"*","customer_group_members":"*","loyalty_programs":"*",
         "promotions":"*","promotion_exclusions":"*","halls":"*","orders":"*","kitchen_tickets":"*",
-        "modifier_groups":"*","memberships":"*","job_roles":"*","registers":"*","service_catalog":"*",
+        "modifier_groups":"*","memberships":"*","payroll_entries":"*","job_roles":"*","registers":"*","register_devices":"*","service_catalog":"*",
         "service_staff":"*","appointments":"*","data_imports":"*","audit_logs":"*",
         "integrations":"id,organization_id,provider,account_label,enabled,created_at,updated_at",
     }
@@ -97,9 +97,9 @@ def download_backup(actor:Actor=Depends(require_actor)):
     return Response(body,media_type="application/zip",headers={"Content-Disposition":f'attachment; filename="{filename}"',"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 
 _RESTORE_TABLE_ORDER=[
-    "locations","categories","suppliers","job_roles","customers","customer_groups","loyalty_programs",
-    "promotions","service_catalog","warehouses","products","registers","halls","modifier_groups",
-    "memberships","customer_group_members","promotion_exclusions","stock_docs","inventory_docs","production_docs",
+    "locations","categories","suppliers","job_roles","customers","gift_certificates","customer_groups","loyalty_programs","finance_categories",
+    "promotions","service_catalog","warehouses","products","registers","register_devices","halls","modifier_groups",
+    "memberships","payroll_entries","customer_group_members","promotion_exclusions","stock_docs","inventory_docs","production_docs",
     "shifts","sales","cafe_tables","orders","service_staff","appointments","stock_doc_items","inventory_items","stock_movements",
     "stock_balances","sale_items","payments","modifiers","product_modifier_groups","recipes",
     "recipe_items","order_items","kitchen_tickets","membership_locations","service_staff_catalog","cash_movements",
@@ -147,7 +147,7 @@ def restore_backup(file:UploadFile=File(...),actor:Actor=Depends(require_actor))
     if default_locations: supabase.table("locations").delete().in_("id",[x["id"] for x in default_locations]).execute()
 
     inserted=[]
-    skipped={"memberships":0,"membership_locations":0,"service_staff":0,"service_staff_catalog":0}
+    skipped={"memberships":0,"payroll_entries":0,"membership_locations":0,"service_staff":0,"service_staff_catalog":0}
     existing_memberships={x["id"] for x in (supabase.table("memberships").select("id").eq("organization_id",organization_id).execute().data or [])}
     restorable_staff={x.get("id") for x in data.get("service_staff",[]) if x.get("membership_id") in existing_memberships}
     try:
@@ -156,6 +156,9 @@ def restore_backup(file:UploadFile=File(...),actor:Actor=Depends(require_actor))
             for source in data.get(table,[]):
                 row=dict(source)
                 if table=="memberships":
+                    skipped[table]+=1
+                    continue
+                if table=="payroll_entries" and row.get("membership_id") not in existing_memberships:
                     skipped[table]+=1
                     continue
                 if table=="membership_locations" and row.get("membership_id") not in existing_memberships:
@@ -414,6 +417,7 @@ class SaleCreate(BaseModel):
     warehouse_id:str
     shift_id:str|None=None
     customer_id:str|None=None
+    certificate_id:str|None=None
     discount:int=Field(default=0,ge=0)
     lines:list[SaleLine]
     payments:list[PaymentIn]
@@ -426,7 +430,14 @@ def create_sale(body:SaleCreate,actor:Actor=Depends(require_actor),idempotency_k
         if idempotency_key:
             cached=supabase.schema("private").rpc("reserve_idempotency",{"p_org":actor.organization_id,"p_key":idempotency_key}).execute().data
             if cached: return cached
-        sid=supabase.rpc("create_sale_atomic",{"p_org":actor.organization_id,"p_location":body.location_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_customer":body.customer_id,"p_discount":body.discount,"p_lines":[x.model_dump() for x in body.lines],"p_payments":[x.model_dump() for x in body.payments],"p_actor":actor.user_id}).execute().data
+        rpc="create_sale_with_certificate_atomic" if body.certificate_id else "create_sale_atomic"
+        params={"p_org":actor.organization_id,"p_location":body.location_id,"p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_customer":body.customer_id,"p_discount":body.discount,"p_lines":[x.model_dump() for x in body.lines],"p_actor":actor.user_id}
+        if body.certificate_id:
+            params["p_certificate"]=body.certificate_id
+            sid=supabase.schema("private").rpc(rpc,params).execute().data
+        else:
+            params["p_payments"]=[x.model_dump() for x in body.payments]
+            sid=supabase.rpc(rpc,params).execute().data
         result=supabase.table("sales").select("id,receipt_no,status,total,created_at").eq("id",sid).single().execute().data
         if idempotency_key: supabase.schema("private").rpc("finish_idempotency",{"p_org":actor.organization_id,"p_key":idempotency_key,"p_response":result}).execute()
         return result
@@ -648,7 +659,31 @@ def report_summary(date_from:str,date_to:str,actor:Actor=Depends(require_actor))
     payment_totals={}
     for payment in methods: payment_totals[payment["method"]]=payment_totals.get(payment["method"],0)+int(payment["amount"])
     summary["payments"]=[{"method":k,"amount":v} for k,v in payment_totals.items()]
+    movements=supabase.table("cash_movements").select("movement_type,amount,category,created_at").eq("organization_id",actor.organization_id).gte("created_at",date_from).lt("created_at",date_to).execute().data
+    summary["cash_movements"]=movements
+    summary["cash_income"]=sum(int(x["amount"]) for x in movements if x["movement_type"]=="income")
+    summary["cash_expense"]=sum(int(x["amount"]) for x in movements if x["movement_type"]=="expense")
     return summary
+
+class FinanceCategoryIn(BaseModel):
+    organization_id:str; name:str=Field(min_length=1,max_length=100); kind:str
+@app.get("/api/finance/categories")
+def finance_categories(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    return supabase.table("finance_categories").select("*").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
+@app.post("/api/finance/categories",status_code=201)
+def finance_category_create(body:FinanceCategoryIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id or body.kind not in ("income","expense"): raise HTTPException(400,"Неверная категория")
+    return supabase.table("finance_categories").insert(body.model_dump()).execute().data[0]
+class CashMovementIn(BaseModel):
+    organization_id:str; shift_id:str|None=None; movement_type:str; amount:int=Field(gt=0); category:str|None=None; note:str|None=Field(default=None,max_length=500)
+@app.post("/api/finance/movements",status_code=201)
+def finance_movement_create(body:CashMovementIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier")
+    if body.organization_id!=actor.organization_id or body.movement_type not in ("income","expense"): raise HTTPException(400,"Неверная операция")
+    values=body.model_dump(); values["created_by"]=actor.user_id
+    return supabase.table("cash_movements").insert(values).execute().data[0]
 
 
 class HallIn(BaseModel):
@@ -835,6 +870,75 @@ def production(body:ProductionIn,actor:Actor=Depends(require_actor)):
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     did=supabase.rpc("produce_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_product":body.product_id,"p_qty":body.quantity,"p_actor":actor.user_id}).execute().data
     return {"id":did,"status":"posted"}
+
+class ConversionIn(BaseModel):
+    organization_id:str; warehouse_id:str; source_product_id:str; source_quantity:float=Field(gt=0); product_id:str; quantity:float=Field(gt=0); operation_type:str; note:str|None=Field(default=None,max_length=500)
+@app.post("/api/production/conversion",status_code=201)
+def production_conversion(body:ConversionIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.operation_type not in ("packing","reprocessing"): raise HTTPException(400,"Неверный тип переработки")
+    try:
+        did=supabase.schema("private").rpc("post_conversion_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_source":body.source_product_id,"p_source_qty":body.source_quantity,"p_product":body.product_id,"p_quantity":body.quantity,"p_type":body.operation_type,"p_note":body.note,"p_actor":actor.user_id}).execute().data
+        return {"id":did,"status":"posted"}
+    except Exception as exc: raise HTTPException(400,"Не удалось провести переработку: проверьте остаток и товары") from exc
+
+class PayrollIn(BaseModel):
+    organization_id:str; membership_id:str; period_start:str; period_end:str; base_salary:int=Field(ge=0); bonus:int=Field(default=0,ge=0); deductions:int=Field(default=0,ge=0)
+@app.get("/api/payroll")
+def payroll(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    rows=supabase.table("payroll_entries").select("*,memberships!inner(user_id,organization_id)").eq("organization_id",actor.organization_id).order("period_start",desc=True).execute().data
+    ids=[x["memberships"]["user_id"] for x in rows]
+    profiles=supabase.table("profiles").select("id,full_name").in_("id",ids).execute().data if ids else []
+    names={x["id"]:x["full_name"] for x in profiles}
+    for row in rows: row["employee_name"]=names.get(row["memberships"]["user_id"],"Сотрудник")
+    return rows
+@app.post("/api/payroll",status_code=201)
+def payroll_create(body:PayrollIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    member=supabase.table("memberships").select("id").eq("id",body.membership_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+    if not member: raise HTTPException(404,"Сотрудник не найден")
+    values=body.model_dump(); values["created_by"]=actor.user_id
+    return supabase.table("payroll_entries").insert(values).execute().data[0]
+class PayrollStatus(BaseModel):
+    organization_id:str; status:str
+@app.patch("/api/payroll/{entry_id}")
+def payroll_status(entry_id:str,body:PayrollStatus,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id or body.status not in ("draft","approved","paid"): raise HTTPException(400,"Неверный статус")
+    data={"status":body.status,"paid_at":datetime.now(timezone.utc).isoformat() if body.status=="paid" else None}
+    rows=supabase.table("payroll_entries").update(data).eq("id",entry_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Начисление не найдено")
+    return rows[0]
+
+class CertificateIn(BaseModel):
+    organization_id:str; code:str=Field(min_length=3,max_length=64); balance:int=Field(gt=0); expires_at:str|None=None; customer_id:str|None=None
+@app.get("/api/certificates")
+def certificates(actor:Actor=Depends(require_actor)):
+    return supabase.table("gift_certificates").select("*,customers(name,phone)").eq("organization_id",actor.organization_id).order("created_at",desc=True).execute().data
+@app.post("/api/certificates",status_code=201)
+def certificate_create(body:CertificateIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.customer_id:
+        exists=supabase.table("customers").select("id").eq("id",body.customer_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+        if not exists: raise HTTPException(404,"Клиент не найден")
+    return supabase.table("gift_certificates").insert({"organization_id":actor.organization_id,"code":body.code.strip().upper(),"initial_balance":body.balance,"current_balance":body.balance,"expires_at":body.expires_at,"customer_id":body.customer_id,"created_by":actor.user_id}).execute().data[0]
+class CertificateRedeem(BaseModel):
+    organization_id:str; amount:int=Field(gt=0)
+@app.post("/api/certificates/{certificate_id}/redeem")
+def certificate_redeem(certificate_id:str,body:CertificateRedeem,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    rows=supabase.table("gift_certificates").select("*").eq("id",certificate_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+    if not rows: raise HTTPException(404,"Сертификат не найден")
+    cert=rows[0]
+    if cert.get("expires_at") and datetime.fromisoformat(cert["expires_at"].replace("Z","+00:00"))<datetime.now(timezone.utc): raise HTTPException(409,"Срок сертификата истёк")
+    if cert["current_balance"]<body.amount: raise HTTPException(409,"Недостаточный баланс сертификата")
+    balance=cert["current_balance"]-body.amount
+    return supabase.table("gift_certificates").update({"current_balance":balance,"active":balance>0}).eq("id",certificate_id).eq("current_balance",cert["current_balance"]).execute().data[0]
 
 
 class RecipeItemIn(BaseModel):
@@ -1103,6 +1207,30 @@ def access_register_create(body:RegisterIn,actor:Actor=Depends(require_actor)):
     current=supabase.table("registers").select("id",count="exact").eq("organization_id",actor.organization_id).eq("active",True).execute()
     if limits and (current.count or len(current.data))>=limits["max_registers"]: raise HTTPException(409,"Достигнут лимит касс")
     return supabase.table("registers").insert(body.model_dump()).execute().data[0]
+
+class RegisterDeviceIn(BaseModel):
+    organization_id:str; register_id:str; name:str=Field(min_length=1,max_length=120); device_type:str; connection_type:str; settings:dict=Field(default_factory=dict); active:bool=True
+@app.get("/api/access/devices")
+def access_devices(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    return supabase.table("register_devices").select("*,registers!inner(name,organization_id)").eq("organization_id",actor.organization_id).order("created_at",desc=True).execute().data
+@app.post("/api/access/devices",status_code=201)
+def access_device_create(body:RegisterDeviceIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id or body.device_type not in ("printer","scanner","cash_drawer") or body.connection_type not in ("system","usb","network","bluetooth"): raise HTTPException(400,"Неверные параметры устройства")
+    register=supabase.table("registers").select("id").eq("id",body.register_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+    if not register: raise HTTPException(404,"Касса не найдена")
+    return supabase.table("register_devices").insert(body.model_dump()).execute().data[0]
+class DeviceUpdate(BaseModel):
+    organization_id:str; active:bool|None=None; settings:dict|None=None
+@app.patch("/api/access/devices/{device_id}")
+def access_device_update(device_id:str,body:DeviceUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    data=body.model_dump(exclude={"organization_id"},exclude_none=True)
+    rows=supabase.table("register_devices").update(data).eq("id",device_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Устройство не найдено")
+    return rows[0]
 
 class IntegrationIn(BaseModel):
     organization_id:str; provider:str=Field(min_length=1,max_length=80); account_label:str|None=None; enabled:bool=True; settings:dict=Field(default_factory=dict)
