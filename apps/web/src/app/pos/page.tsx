@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, getContext } from "@/lib/api";
-import { enqueue, flushQueue, queueSize, Queued } from "@/lib/offline";
+import { cacheGet, cacheSet, enqueue, flushQueue, queueSize, Queued } from "@/lib/offline";
 type Product = {
   id: string;
   name: string;
@@ -88,8 +88,10 @@ export default function Pos() {
               (!x.expires_at || new Date(x.expires_at) >= new Date()),
           ),
         );
+        localStorage.setItem("poster-last-org",c.organization_id);
+        await cacheSet("pos:"+c.organization_id,{products:p,setup:s,receipt:cfg.receipt,customers:clients,certificates:certs});
       })
-      .catch(() => router.replace("/login"));
+      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setSetup(cached.setup);setReceipt(cached.receipt);setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
   }, [router]);
   const list = products.filter(
     (p) =>

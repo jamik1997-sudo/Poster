@@ -1,6 +1,10 @@
 import io
 import json
 import zipfile
+import hashlib
+import threading
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException, Depends, Header, Request, UploadFile, File
@@ -13,6 +17,34 @@ from .auth import Actor, require_actor, require_roles, require_user
 
 app=FastAPI(title="Poster POS API",version="1.0.0")
 app.add_middleware(CORSMiddleware,allow_origins=settings.origins,allow_credentials=True,allow_methods=["*"],allow_headers=["*"],expose_headers=["Content-Disposition"])
+
+_rate_windows:dict[str,deque[float]]=defaultdict(deque)
+_rate_lock=threading.Lock()
+@app.middleware("http")
+async def security_middleware(request:Request,call_next):
+    try: content_length=int(request.headers.get("content-length") or 0)
+    except ValueError: content_length=0
+    if content_length>30*1024*1024:
+        return Response("Request too large",status_code=413)
+    if request.method not in ("GET","HEAD","OPTIONS"):
+        auth=request.headers.get("authorization","")
+        identity=hashlib.sha256(auth.encode()).hexdigest()[:24] if auth else (request.client.host if request.client else "unknown")
+        strict=request.url.path.startswith("/api/bootstrap")
+        limit,window=(10,60) if strict else (120,60)
+        now=time.monotonic(); key=("strict:" if strict else "write:")+identity
+        with _rate_lock:
+            bucket=_rate_windows[key]
+            while bucket and bucket[0]<now-window: bucket.popleft()
+            if len(bucket)>=limit:
+                return Response("Too many requests",status_code=429,headers={"Retry-After":"60"})
+            bucket.append(now)
+    response=await call_next(request)
+    response.headers["X-Content-Type-Options"]="nosniff"
+    response.headers["X-Frame-Options"]="DENY"
+    response.headers["Referrer-Policy"]="no-referrer"
+    response.headers["Permissions-Policy"]="camera=(), microphone=(), geolocation=()"
+    response.headers["Cache-Control"]="no-store" if request.url.path.startswith("/api/") else "no-cache"
+    return response
 
 @app.get("/health")
 def health(): return {"status":"ok","service":"poster-api","version":"1.0.0"}
