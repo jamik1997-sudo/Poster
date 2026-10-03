@@ -1,1 +1,1 @@
-{"name":"@poster/desktop","private":true,"version":"1.0.0","scripts":{"tauri":"tauri"},"devDependencies":{"@tauri-apps/cli":"^2.8.4"},"dependencies":{"@tauri-apps/api":"^2.8.0","@tauri-apps/plugin-sql":"^2.3.0"}}
+{"name":"@poster/desktop","private":true,"version":"1.1.0","scripts":{"tauri":"tauri"},"devDependencies":{"@tauri-apps/cli":"^2.8.4"},"dependencies":{"@tauri-apps/api":"^2.8.0","@tauri-apps/plugin-process":"^2.3.1","@tauri-apps/plugin-sql":"^2.3.0","@tauri-apps/plugin-updater":"^2.9.0"}}

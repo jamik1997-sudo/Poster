@@ -14,8 +14,13 @@ fn open_drawer(device: String) -> Result<(), String> {
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let migrations=vec![Migration{version:1,description:"offline_outbox",sql:"create table if not exists outbox(id text primary key,path text not null,organization_id text not null,payload text not null,created_at integer not null,attempts integer not null default 0,last_error text);create table if not exists cached_products(id text primary key,payload text not null,updated_at integer not null);create table if not exists app_settings(key text primary key,value text not null);",kind:MigrationKind::Up}];
+    let migrations=vec![
+        Migration{version:1,description:"offline_outbox",sql:"create table if not exists outbox(id text primary key,path text not null,organization_id text not null,payload text not null,created_at integer not null,attempts integer not null default 0,last_error text);create table if not exists cached_products(id text primary key,payload text not null,updated_at integer not null);create table if not exists app_settings(key text primary key,value text not null);",kind:MigrationKind::Up},
+        Migration{version:2,description:"offline_indexes",sql:"create index if not exists outbox_created_at_idx on outbox(created_at);create index if not exists outbox_organization_idx on outbox(organization_id,created_at);",kind:MigrationKind::Up},
+    ];
     tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:poster.db", migrations)

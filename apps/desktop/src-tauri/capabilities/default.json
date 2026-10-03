@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Poster POS desktop permissions",
   "windows": ["main"],
-  "permissions": ["core:default", "sql:default"]
+  "permissions": ["core:default", "sql:default", "updater:default", "process:allow-restart"]
 }

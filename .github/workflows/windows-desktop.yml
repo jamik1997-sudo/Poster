@@ -40,5 +40,6 @@ jobs:
       - run: npm run tauri --workspace=@poster/desktop -- build
       - uses: actions/upload-artifact@v4
         with:
-          name: poster-pos-windows
+          name: poster-pos-windows-1.1.0
           path: apps/desktop/src-tauri/target/release/bundle/**
+          retention-days: 30
