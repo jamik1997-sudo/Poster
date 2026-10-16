@@ -648,12 +648,27 @@ class InventoryPostIn(BaseModel):
     organization_id:str; warehouse_id:str; note:str|None=None; items:list[dict]=Field(min_length=1,max_length=1000)
 @app.post("/api/stock/inventory",status_code=201)
 def inventory_post(body:InventoryPostIn,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","storekeeper")
+    require_roles(actor,"owner","admin","manager","storekeeper","cashier")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     try:
-        did=supabase.rpc("post_inventory_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_note":body.note,"p_items":body.items,"p_actor":actor.user_id}).execute().data
-        return {"id":did,"status":"posted"}
-    except Exception as exc: raise HTTPException(400,"Инвентаризация не проведена") from exc
+        did=supabase.schema("private").rpc("submit_inventory_for_review",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_note":body.note,"p_items":body.items,"p_actor":actor.user_id}).execute().data
+        return {"id":did,"status":"pending_review"}
+    except Exception as exc: raise HTTPException(400,"Инвентаризация не отправлена менеджеру") from exc
+
+@app.get("/api/stock/inventories")
+def inventories(actor:Actor=Depends(require_actor)):
+    return supabase.table("inventory_docs").select("id,status,note,created_at,submitted_at,reviewed_at,rejection_reason,created_by,reviewed_by,warehouses(name),inventory_items(expected_qty,actual_qty,products(name,unit))").eq("organization_id",actor.organization_id).order("created_at",desc=True).limit(200).execute().data
+
+class InventoryReviewIn(BaseModel):
+    organization_id:str; approve:bool; reason:str|None=Field(default=None,max_length=500)
+@app.post("/api/stock/inventory/{inventory_id}/review")
+def inventory_review(inventory_id:str,body:InventoryReviewIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    try:
+        status=supabase.schema("private").rpc("review_inventory",{"p_org":actor.organization_id,"p_inventory":inventory_id,"p_approve":body.approve,"p_reason":body.reason,"p_actor":actor.user_id}).execute().data
+        return {"id":inventory_id,"status":status}
+    except Exception as exc: raise HTTPException(400,"Не удалось обработать инвентаризацию") from exc
 
 @app.get("/api/stock/documents")
 def stock_documents(limit:int=100,actor:Actor=Depends(require_actor)):
