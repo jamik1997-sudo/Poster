@@ -1293,6 +1293,34 @@ def access_integration_save(body:IntegrationIn,actor:Actor=Depends(require_actor
     values=body.model_dump(); values["updated_at"]=datetime.now(timezone.utc).isoformat()
     return supabase.table("integrations").upsert(values,on_conflict="organization_id,provider").execute().data[0]
 
+@app.post("/api/access/integrations/{integration_id}/test")
+def access_integration_test(integration_id:str,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    rows=supabase.table("integrations").select("*").eq("id",integration_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not rows: raise HTTPException(404,"Интеграция не найдена")
+    item=rows[0]; settings=item.get("settings") or {}; provider=item.get("provider")
+    if provider=="telegram":
+        token=str(settings.get("bot_token") or ""); chat_id=str(settings.get("chat_id") or "")
+        if not token or not chat_id: raise HTTPException(400,"Укажите bot_token и chat_id")
+        url=f"https://api.telegram.org/bot{token}/sendMessage"; payload={"chat_id":chat_id,"text":"Poster POS: интеграция работает"}
+    elif provider=="webhook":
+        from urllib.parse import urlparse
+        import ipaddress,socket
+        url=str(settings.get("url") or ""); parsed=urlparse(url)
+        if parsed.scheme!="https" or not parsed.hostname: raise HTTPException(400,"Webhook должен использовать HTTPS")
+        try:
+            addresses={x[4][0] for x in socket.getaddrinfo(parsed.hostname,443,type=socket.SOCK_STREAM)}
+            if any(ipaddress.ip_address(x).is_private or ipaddress.ip_address(x).is_loopback or ipaddress.ip_address(x).is_link_local for x in addresses): raise HTTPException(400,"Локальные адреса запрещены")
+        except socket.gaierror: raise HTTPException(400,"Адрес webhook не найден")
+        payload={"event":"integration.test","organization_id":actor.organization_id,"message":"Poster POS integration is working"}
+    else: raise HTTPException(400,"Для провайдера пока нет автоматической проверки")
+    import httpx
+    try:
+        response=httpx.post(url,json=payload,timeout=10,follow_redirects=False)
+        response.raise_for_status()
+    except httpx.HTTPError as exc: raise HTTPException(502,f"Провайдер ответил ошибкой: {exc}")
+    return {"ok":True,"provider":provider,"status_code":response.status_code}
+
 class ServiceIn(BaseModel):
     organization_id:str
     name:str=Field(min_length=1,max_length=160)
