@@ -1142,6 +1142,23 @@ def platform_organization_update(organization_id:str,body:PlatformOrganizationUp
     if not rows: raise HTTPException(404,"Компания не найдена")
     return rows[0]
 
+class PlatformClearStock(BaseModel):
+    confirmation:str=Field(min_length=1,max_length=200)
+
+@app.post("/api/platform/organizations/{organization_id}/clear-stock")
+def platform_clear_stock(organization_id:str,body:PlatformClearStock,user_id:str=Depends(require_user)):
+    require_platform_admin(user_id)
+    organizations=supabase.table("organizations").select("id,name").eq("id",organization_id).limit(1).execute().data
+    if not organizations: raise HTTPException(404,"Компания не найдена")
+    organization=organizations[0]
+    if body.confirmation.strip()!=organization["name"]:
+        raise HTTPException(400,"Для подтверждения введите точное название компании")
+    try:
+        affected=supabase.schema("private").rpc("clear_stock_balances",{"p_org":organization_id,"p_actor":user_id}).execute().data
+    except Exception as exc:
+        raise HTTPException(500,"Не удалось очистить остатки") from exc
+    return {"ok":True,"cleared":affected or 0,"organization_id":organization_id}
+
 # Employees, branch access, and service appointments are backend-only writes.
 class EmployeeCreate(BaseModel):
     organization_id:str
