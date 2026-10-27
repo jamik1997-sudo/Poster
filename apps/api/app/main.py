@@ -1947,3 +1947,9 @@ async def recipes_import(file:UploadFile=File(...),actor:Actor=Depends(require_a
     for product_id,items in grouped.items():
         supabase.rpc("save_recipe_atomic",{"p_org":actor.organization_id,"p_product":product_id,"p_items":items,"p_actor":actor.user_id}).execute()
     return {"ok":True,"imported":len(grouped),"rows":sum(len(x) for x in grouped.values())}
+
+
+@app.get("/api/platform/me")
+def platform_me(user_id:str=Depends(require_user)):
+    active=bool(supabase.table("platform_admins").select("user_id").eq("user_id",user_id).eq("active",True).limit(1).execute().data)
+    return {"is_platform_admin":active}
