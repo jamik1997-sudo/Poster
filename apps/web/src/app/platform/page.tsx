@@ -11,6 +11,8 @@ export default function Platform(){
  const[message,setMessage]=useState("");
  const[loading,setLoading]=useState(true);
  const[clearing,setClearing]=useState("");
+ const[importing,setImporting]=useState("");
+ const[exporting,setExporting]=useState("");
 
  async function token(){const{data}=await supabase.auth.getSession();return data.session?.access_token}
  async function load(){
@@ -26,6 +28,32 @@ export default function Platform(){
   const r=await fetch(api+"/api/platform/organizations/"+id,{method:"PATCH",headers:{"Content-Type":"application/json",Authorization:"Bearer "+t},body:JSON.stringify({[key]:value})});
   if(!r.ok){setError("Не удалось сохранить");return}
   await load();
+ }
+ async function exportStock(org:Org){
+  setError("");setMessage("");setExporting(org.id);
+  try{
+   const t=await token();
+   const r=await fetch(api+"/api/platform/organizations/"+org.id+"/stock/export",{headers:{Authorization:"Bearer "+t}});
+   if(!r.ok){const data=await r.json().catch(()=>({}));throw new Error(data.detail||"Не удалось экспортировать остатки")}
+   const blob=await r.blob();const url=URL.createObjectURL(blob);const link=document.createElement("a");
+   link.href=url;link.download="Остатки-"+org.name.replace(/[^a-zA-Zа-яА-Я0-9_-]+/g,"_")+".xlsx";document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);
+   setMessage("Excel с остатками компании «"+org.name+"» скачан.");
+  }catch(e){setError(e instanceof Error?e.message:"Не удалось экспортировать остатки")}
+  finally{setExporting("")}
+ }
+ async function importStock(org:Org,file?:File){
+  if(!file)return;
+  setError("");setMessage("");
+  if(!confirm("Импорт заменит текущие остатки значениями из Excel для компании «"+org.name+"». Продолжить?"))return;
+  setImporting(org.id);
+  try{
+   const t=await token();const body=new FormData();body.append("file",file);
+   const r=await fetch(api+"/api/platform/organizations/"+org.id+"/stock/import",{method:"POST",headers:{Authorization:"Bearer "+t},body});
+   const data=await r.json().catch(()=>({}));
+   if(!r.ok)throw new Error(data.detail||"Не удалось импортировать остатки");
+   setMessage("Импорт завершён. Обновлено строк: "+(data.imported||0)+".");
+  }catch(e){setError(e instanceof Error?e.message:"Не удалось импортировать остатки")}
+  finally{setImporting("")}
  }
  async function clearStock(org:Org){
   setError("");setMessage("");
@@ -49,13 +77,18 @@ export default function Platform(){
   <header><div><h1>Platform Admin</h1><p>Клиенты, подписки и обслуживание Poster POS</p></div><button className="primary" onClick={()=>location.href="/dashboard"}>В мой бизнес</button></header>
   {error&&<div className="loginError">{error}</div>}
   {message&&<div className="toast">✓ {message}</div>}
-  <div className="panel">{loading?<p>Загрузка...</p>:<table><thead><tr><th>Компания</th><th>Тип</th><th>Тариф</th><th>Статус</th><th>Точки</th><th>Пользователи</th><th>Создана</th><th>Остатки</th></tr></thead><tbody>
+  <div className="panel">{loading?<p>Загрузка...</p>:<table><thead><tr><th>Компания</th><th>Тип</th><th>Тариф</th><th>Статус</th><th>Точки</th><th>Пользователи</th><th>Создана</th><th>Excel</th><th>Остатки</th></tr></thead><tbody>
    {rows.map(x=><tr key={x.id}>
     <td><b>{x.name}</b></td>
     <td><select value={x.business_type} onChange={e=>change(x.id,"business_type",e.target.value)}><option value="retail">Магазин</option><option value="cafe">Кафе/ресторан</option><option value="services">Услуги</option><option value="hybrid">Гибрид</option></select></td>
     <td><select value={x.plan_code} onChange={e=>change(x.id,"plan_code",e.target.value)}><option value="month_1">1 месяц</option><option value="month_6">6 месяцев</option><option value="year_1">1 год</option><option value="lifetime">Безлимит</option></select></td>
     <td><select value={x.subscription_status} onChange={e=>change(x.id,"subscription_status",e.target.value)}><option value="trial">Trial</option><option value="active">Активен</option><option value="past_due">Просрочен</option><option value="suspended">Приостановлен</option><option value="cancelled">Отменён</option></select></td>
     <td>{x.locations}</td><td>{x.users}</td><td>{new Date(x.created_at).toLocaleDateString("ru-RU")}</td>
+    <td style={{whiteSpace:"nowrap"}}>
+     <button type="button" disabled={exporting===x.id} onClick={()=>exportStock(x)}>{exporting===x.id?"Экспорт...":"Экспорт Excel"}</button>
+     <input id={"stock-import-"+x.id} type="file" accept=".xlsx,.xlsm" hidden onChange={e=>{const file=e.target.files?.[0];e.target.value="";importStock(x,file)}}/>
+     <button type="button" disabled={importing===x.id} onClick={()=>document.getElementById("stock-import-"+x.id)?.click()}>{importing===x.id?"Импорт...":"Импорт Excel"}</button>
+    </td>
     <td><button type="button" disabled={clearing===x.id} onClick={()=>clearStock(x)} style={{color:"#b91c1c",borderColor:"#fecaca"}}>{clearing===x.id?"Очистка...":"Очистить"}</button></td>
    </tr>)}
   </tbody></table>}</div>
