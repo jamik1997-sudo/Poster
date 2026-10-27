@@ -3,7 +3,7 @@ import {useEffect,useState} from "react";
 import {supabase} from "@/lib/supabase";
 
 const api=process.env.NEXT_PUBLIC_API_URL||"http://localhost:8000";
-type Org={id:string;name:string;business_type:string;plan_code:string;subscription_status:string;locations:number;users:number;created_at:string};
+type Org={id:string;name:string;business_type:string;plan_code:string;subscription_status:string;trial_ends_at?:string;subscription_started_at?:string;subscription_ends_at?:string;suspended_at?:string;locations:number;users:number;created_at:string};
 
 export default function Platform(){
  const[rows,setRows]=useState<Org[]>([]);
@@ -28,6 +28,12 @@ export default function Platform(){
   const r=await fetch(api+"/api/platform/organizations/"+id,{method:"PATCH",headers:{"Content-Type":"application/json",Authorization:"Bearer "+t},body:JSON.stringify({[key]:value})});
   if(!r.ok){setError("Не удалось сохранить");return}
   await load();
+ }
+ async function renew(org:Org,plan:"month_1"|"month_6"|"year_1"|"lifetime"){
+  setError("");setMessage("");
+  await change(org.id,"plan_code",plan);
+  const label={month_1:"1 месяц",month_6:"6 месяцев",year_1:"1 год",lifetime:"без ограничения"}[plan];
+  setMessage("Подписка компании «"+org.name+"» продлена: "+label+".");
  }
  async function exportStock(org:Org){
   setError("");setMessage("");setExporting(org.id);
@@ -77,12 +83,12 @@ export default function Platform(){
   <header><div><h1>Platform Admin</h1><p>Клиенты, подписки и обслуживание Poster POS</p></div><button className="primary" onClick={()=>location.href="/dashboard"}>В мой бизнес</button></header>
   {error&&<div className="loginError">{error}</div>}
   {message&&<div className="toast">✓ {message}</div>}
-  <div className="panel">{loading?<p>Загрузка...</p>:<table><thead><tr><th>Компания</th><th>Тип</th><th>Тариф</th><th>Статус</th><th>Точки</th><th>Пользователи</th><th>Создана</th><th>Excel</th><th>Остатки</th></tr></thead><tbody>
+  <div className="panel">{loading?<p>Загрузка...</p>:<table><thead><tr><th>Компания</th><th>Тип</th><th>Тариф</th><th>Статус</th><th>Срок подписки</th><th>Продлить</th><th>Точки</th><th>Пользователи</th><th>Создана</th><th>Excel</th><th>Остатки</th></tr></thead><tbody>
    {rows.map(x=><tr key={x.id}>
     <td><b>{x.name}</b></td>
     <td><select value={x.business_type} onChange={e=>change(x.id,"business_type",e.target.value)}><option value="retail">Магазин</option><option value="cafe">Кафе/ресторан</option><option value="services">Услуги</option><option value="hybrid">Гибрид</option></select></td>
     <td><select value={x.plan_code} onChange={e=>change(x.id,"plan_code",e.target.value)}><option value="month_1">1 месяц</option><option value="month_6">6 месяцев</option><option value="year_1">1 год</option><option value="lifetime">Безлимит</option></select></td>
-    <td><select value={x.subscription_status} onChange={e=>change(x.id,"subscription_status",e.target.value)}><option value="trial">Trial</option><option value="active">Активен</option><option value="past_due">Просрочен</option><option value="suspended">Приостановлен</option><option value="cancelled">Отменён</option></select></td>
+    <td><select value={x.subscription_status} onChange={e=>change(x.id,"subscription_status",e.target.value)}><option value="trial">Trial</option><option value="active">Активен</option><option value="past_due">Просрочен</option><option value="suspended">Приостановлен</option><option value="cancelled">Отменён</option></select></td><td><b>{x.plan_code==="lifetime"?"Без ограничения":x.subscription_ends_at?new Date(x.subscription_ends_at).toLocaleDateString("ru-RU"):x.trial_ends_at?new Date(x.trial_ends_at).toLocaleDateString("ru-RU"):"Не задан"}</b>{x.subscription_started_at&&<small className="cellHint">с {new Date(x.subscription_started_at).toLocaleDateString("ru-RU")}</small>}</td><td><div className="subscriptionActions"><button type="button" onClick={()=>renew(x,"month_1")}>+1 мес.</button><button type="button" onClick={()=>renew(x,"month_6")}>+6 мес.</button><button type="button" onClick={()=>renew(x,"year_1")}>+1 год</button><button type="button" onClick={()=>renew(x,"lifetime")}>∞</button></div></td>
     <td>{x.locations}</td><td>{x.users}</td><td>{new Date(x.created_at).toLocaleDateString("ru-RU")}</td>
     <td style={{whiteSpace:"nowrap"}}>
      <button type="button" disabled={exporting===x.id} onClick={()=>exportStock(x)}>{exporting===x.id?"Экспорт...":"Экспорт Excel"}</button>
