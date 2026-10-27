@@ -35,3 +35,5 @@ html{scroll-behavior:smooth}button,select,summary{cursor:pointer}button{transiti
 .platformNav{background:#213c49;color:#dff9ef!important;border:1px solid #315361}.platformNav:hover{background:#285164!important}.profileText{min-width:0}.profileText small{max-width:125px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .subscriptionActions{display:grid;grid-template-columns:repeat(2,max-content);gap:5px}.subscriptionActions button{padding:6px 8px;border:1px solid #d7e1dd;background:#f7fbf9;color:#167b59;border-radius:6px;cursor:pointer}.subscriptionActions button:hover{background:#e7f6f0}
+
+.subscriptionActions .trialAction{grid-column:1/-1;background:#fff8e6;color:#9a6410;border-color:#f1d28c}
