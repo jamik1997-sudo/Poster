@@ -260,6 +260,106 @@ def stock(actor:Actor=Depends(require_actor)):
     warehouses=supabase.table("warehouses").select("id,name").eq("organization_id",actor.organization_id).execute().data
     return [{"warehouse":w,"items":supabase.table("stock_balances").select("quantity,products(id,name,unit,barcode,product_type,cost,price,categories(name))").eq("warehouse_id",w["id"]).execute().data} for w in warehouses]
 
+def _stock_excel_bytes(organization_id:str):
+    warehouses=supabase.table("warehouses").select("id,name").eq("organization_id",organization_id).order("name").execute().data or []
+    products=[]; offset=0
+    while True:
+        page=supabase.table("products").select("id,name,barcode,unit").eq("organization_id",organization_id).order("name").range(offset,offset+999).execute().data or []
+        products.extend(page)
+        if len(page)<1000: break
+        offset+=1000
+    if len(warehouses)*len(products)>10000: raise HTTPException(413,"В экспорте больше 10000 строк")
+    balances={}
+    for warehouse in warehouses:
+        for row in supabase.table("stock_balances").select("product_id,quantity").eq("warehouse_id",warehouse["id"]).execute().data or []:
+            balances[(warehouse["id"],row["product_id"])]=row["quantity"]
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment,Font,PatternFill
+    workbook=Workbook(); sheet=workbook.active; sheet.title="Остатки"
+    sheet.append(["Склад","Товар","Штрихкод","Ед. изм.","Остаток","ID склада","ID товара"])
+    for warehouse in warehouses:
+        for product in products:
+            sheet.append([warehouse["name"],product["name"],product.get("barcode") or "",product.get("unit") or "pcs",balances.get((warehouse["id"],product["id"]),0),warehouse["id"],product["id"]])
+    for cell in sheet[1]:
+        cell.fill=PatternFill("solid",fgColor="1F4E78"); cell.font=Font(color="FFFFFF",bold=True); cell.alignment=Alignment(horizontal="center")
+    sheet.freeze_panes="A2"; sheet.auto_filter.ref=f"A1:G{max(sheet.max_row,1)}"
+    for column,width in {"A":24,"B":38,"C":20,"D":12,"E":14}.items(): sheet.column_dimensions[column].width=width
+    sheet.column_dimensions["F"].hidden=True; sheet.column_dimensions["G"].hidden=True
+    for cell in sheet["E"][1:]: cell.number_format="#,##0.###"
+    output=io.BytesIO(); workbook.save(output)
+    return output.getvalue(),len(warehouses)*len(products)
+
+def _parse_stock_excel(raw:bytes):
+    from decimal import Decimal,InvalidOperation
+    from openpyxl import load_workbook
+    try:
+        sheet=load_workbook(io.BytesIO(raw),read_only=True,data_only=True).active
+        values=sheet.iter_rows(values_only=True)
+        headers=[str(x or "").strip().lower() for x in next(values)]
+    except Exception as exc: raise HTTPException(400,"Не удалось прочитать Excel-файл") from exc
+    required={"id склада","id товара","остаток"}
+    if not required.issubset(set(headers)): raise HTTPException(400,"Сначала скачайте шаблон кнопкой «Экспорт Excel»")
+    indexes={name:headers.index(name) for name in required}; rows=[]; pairs=set()
+    for number,row in enumerate(values,start=2):
+        warehouse_id=str(row[indexes["id склада"]] or "").strip(); product_id=str(row[indexes["id товара"]] or "").strip(); raw_quantity=row[indexes["остаток"]]
+        if not warehouse_id and not product_id and raw_quantity in (None,""): continue
+        try:
+            quantity=Decimal(str(raw_quantity))
+            if not quantity.is_finite() or quantity<0: raise InvalidOperation
+        except (InvalidOperation,ValueError): raise HTTPException(400,f"Строка {number}: остаток должен быть числом от 0")
+        pair=(warehouse_id,product_id)
+        if not warehouse_id or not product_id or pair in pairs: raise HTTPException(400,f"Строка {number}: неверный или повторяющийся товар/склад")
+        pairs.add(pair); rows.append({"warehouse_id":warehouse_id,"product_id":product_id,"quantity":str(quantity)})
+        if len(rows)>10000: raise HTTPException(413,"В файле больше 10000 строк")
+    if not rows: raise HTTPException(400,"В файле нет данных")
+    return rows
+
+@app.get("/api/stock/export")
+def stock_export(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    body,count=_stock_excel_bytes(actor.organization_id)
+    try: supabase.table("audit_logs").insert({"organization_id":actor.organization_id,"user_id":actor.user_id,"action":"stock.exported","entity_type":"organization","entity_id":actor.organization_id,"details":{"rows":count}}).execute()
+    except Exception: pass
+    return Response(body,media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":'attachment; filename="stock.xlsx"',"Cache-Control":"no-store"})
+
+@app.post("/api/stock/import")
+async def stock_import(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if not file.filename or not file.filename.lower().endswith((".xlsx",".xlsm")): raise HTTPException(400,"Выберите Excel-файл XLSX")
+    raw=await file.read(10*1024*1024+1)
+    if len(raw)>10*1024*1024: raise HTTPException(413,"Файл больше 10 МБ")
+    rows=_parse_stock_excel(raw)
+    try:
+        imported=supabase.schema("private").rpc("import_stock_balances",{"p_org":actor.organization_id,"p_actor":actor.user_id,"p_rows":rows}).execute().data
+    except Exception as exc: raise HTTPException(400,"Импорт не выполнен. Не меняйте скрытые ID склада и товара") from exc
+    return {"ok":True,"imported":imported or 0}
+
+@app.get("/api/reports/export")
+def reports_export(view:str,date_from:str,date_to:str,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment,Font,PatternFill
+    workbook=Workbook(); sheet=workbook.active; sheet.title="Отчёт"
+    if view=="shifts":
+        sheet.append(["Открытие","Закрытие","Заведение","Статус","Начало","Конец"])
+        rows=supabase.table("shifts").select("status,opened_at,closed_at,opening_cash,closing_cash,locations(name)").eq("organization_id",actor.organization_id).gte("opened_at",date_from).lt("opened_at",date_to).order("opened_at",desc=True).execute().data or []
+        for row in rows: sheet.append([row["opened_at"],row.get("closed_at") or "",(row.get("locations") or {}).get("name",""),row["status"],row["opening_cash"],row.get("closing_cash") or 0])
+    elif view=="transactions":
+        sheet.append(["Чек","Дата","Статус","Скидка","Сумма"])
+        rows=supabase.table("sales").select("receipt_no,created_at,status,discount,total").eq("organization_id",actor.organization_id).gte("created_at",date_from).lt("created_at",date_to).order("created_at",desc=True).execute().data or []
+        for row in rows: sheet.append([row["receipt_no"],row["created_at"],row["status"],row["discount"],row["total"]])
+    else:
+        sheet.append(["Товар","Количество","Выручка"])
+        summary=report_summary(date_from,date_to,actor)
+        for row in summary.get("top_products",[]): sheet.append([row["name"],row["quantity"],row["revenue"]])
+    for cell in sheet[1]:
+        cell.fill=PatternFill("solid",fgColor="1F4E78"); cell.font=Font(color="FFFFFF",bold=True); cell.alignment=Alignment(horizontal="center")
+    sheet.freeze_panes="A2"; sheet.auto_filter.ref=f"A1:{chr(64+sheet.max_column)}{max(sheet.max_row,1)}"
+    for column in sheet.columns:
+        letter=column[0].column_letter; sheet.column_dimensions[letter].width=min(max(max(len(str(cell.value or "")) for cell in column)+2,12),40)
+    output=io.BytesIO(); workbook.save(output)
+    return Response(output.getvalue(),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":f'attachment; filename="{view}.xlsx"',"Cache-Control":"no-store"})
+
 @app.get("/api/sales")
 def sales(limit:int=100,actor:Actor=Depends(require_actor)):
     return supabase.table("sales").select("id,receipt_no,status,total,discount,created_at").eq("organization_id",actor.organization_id).order("created_at",desc=True).limit(min(limit,500)).execute().data
