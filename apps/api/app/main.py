@@ -1681,3 +1681,167 @@ def poster_import_commit(body:PosterImportCommit,actor:Actor=Depends(require_act
     try:
         return supabase.rpc("import_poster_catalog_atomic",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_rows":body.rows,"p_file_name":body.file_name,"p_actor":actor.user_id}).execute().data
     except Exception as exc: raise HTTPException(400,"Импорт не выполнен. Проверьте файл и склад") from exc
+
+
+# Excel registry exchange v2
+def _excel_safe(value):
+    if isinstance(value,str) and value[:1] in ("=","+","-","@"): return "'"+value
+    return value
+
+def _excel_response(title,headers,rows,filename):
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment,Font,PatternFill
+    workbook=Workbook(); sheet=workbook.active; sheet.title=title[:31]
+    sheet.append(headers)
+    for row in rows: sheet.append([_excel_safe(value) for value in row])
+    for cell in sheet[1]:
+        cell.fill=PatternFill("solid",fgColor="1F4E78"); cell.font=Font(color="FFFFFF",bold=True); cell.alignment=Alignment(horizontal="center")
+    sheet.freeze_panes="A2"; sheet.auto_filter.ref=f"A1:{sheet.cell(1,sheet.max_column).column_letter}{max(sheet.max_row,1)}"
+    for column in sheet.columns:
+        letter=column[0].column_letter; sheet.column_dimensions[letter].width=min(max(max(len(str(cell.value or "")) for cell in column)+2,12),45)
+    output=io.BytesIO(); workbook.save(output)
+    return Response(output.getvalue(),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":f'attachment; filename="{filename}"',"Cache-Control":"no-store"})
+
+def _excel_matrix(raw,filename):
+    import io
+    from openpyxl import load_workbook
+    if not filename.lower().endswith((".xlsx",".xlsm")): raise HTTPException(400,"Выберите Excel-файл XLSX")
+    try: matrix=list(load_workbook(io.BytesIO(raw),read_only=True,data_only=True).active.iter_rows(values_only=True))
+    except Exception as exc: raise HTTPException(400,"Не удалось прочитать Excel") from exc
+    matrix=[list(row) for row in matrix if any(value not in (None,"") for value in row)]
+    if len(matrix)<2: raise HTTPException(400,"В файле нет строк для импорта")
+    headers=[str(value or "").strip().lower() for value in matrix[0]]
+    return headers,matrix[1:]
+
+async def _read_excel_upload(file):
+    raw=await file.read(10*1024*1024+1)
+    if len(raw)>10*1024*1024: raise HTTPException(413,"Файл больше 10 МБ")
+    return _excel_matrix(raw,file.filename or "import.xlsx")
+
+def _header_index(headers,*names):
+    return next((headers.index(name) for name in names if name in headers),None)
+
+def _cell(row,index):
+    return row[index] if index is not None and index<len(row) else None
+
+def _all_rows(table,organization_id,select="*"):
+    result=[]; offset=0
+    while True:
+        page=supabase.table(table).select(select).eq("organization_id",organization_id).range(offset,offset+999).execute().data or []
+        result.extend(page)
+        if len(page)<1000: return result
+        offset+=1000
+
+@app.get("/api/catalog/export")
+def catalog_export(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    categories={row["id"]:row["name"] for row in _all_rows("categories",actor.organization_id,"id,name")}
+    products=_all_rows("products",actor.organization_id,"id,name,product_type,unit,barcode,price,cost,category_id,active")
+    names={"product":"Товар","dish":"Тех. карта","ingredient":"Ингредиент","semi_finished":"Полуфабрикат"}
+    rows=[[p["id"],p["name"],names.get(p.get("product_type"),p.get("product_type")),categories.get(p.get("category_id"),""),p.get("unit","pcs"),p.get("barcode") or "",p.get("price",0),p.get("cost",0),"Да" if p.get("active",True) else "Нет"] for p in products]
+    return _excel_response("Каталог",["ID","Название","Тип","Категория","Ед. измерения","Штрихкод","Цена","Себестоимость","Активен"],rows,"catalog.xlsx")
+
+@app.post("/api/catalog/import")
+async def catalog_import(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    headers,rows=await _read_excel_upload(file)
+    indexes={key:_header_index(headers,*aliases) for key,aliases in {
+        "id":("id","id товара"),"name":("название","наименование"),"type":("тип",),"category":("категория",),
+        "unit":("ед. измерения","единица"),"barcode":("штрихкод","штрих-код"),"price":("цена",),"cost":("себестоимость",)
+    }.items()}
+    if indexes["name"] is None: raise HTTPException(400,"Не найден столбец «Название»")
+    type_map={"товар":"product","тех. карта":"dish","техкарта":"dish","блюдо":"dish","ингредиент":"ingredient","полуфабрикат":"semi_finished"}
+    unit_map={"шт":"pcs","шт.":"pcs","кг":"kg","г":"g","л":"l","мл":"ml"}
+    categories={str(x["name"]).strip().lower():x["id"] for x in _all_rows("categories",actor.organization_id,"id,name")}
+    existing={x["id"] for x in _all_rows("products",actor.organization_id,"id")}
+    imported=0
+    for number,row in enumerate(rows,2):
+        name=str(_cell(row,indexes["name"]) or "").strip()
+        if not name: continue
+        category_name=str(_cell(row,indexes["category"]) or "").strip()
+        category_id=None
+        if category_name:
+            key=category_name.lower(); category_id=categories.get(key)
+            if not category_id:
+                created=supabase.table("categories").insert({"organization_id":actor.organization_id,"name":category_name}).execute().data[0]
+                category_id=created["id"]; categories[key]=category_id
+        raw_type=str(_cell(row,indexes["type"]) or "товар").strip().lower()
+        product_type=type_map.get(raw_type,raw_type if raw_type in ("product","dish","ingredient","semi_finished") else "product")
+        raw_unit=str(_cell(row,indexes["unit"]) or "pcs").strip().lower()
+        unit=unit_map.get(raw_unit,raw_unit if raw_unit in ("pcs","kg","g","l","ml") else "pcs")
+        try: price=max(0,round(float(_cell(row,indexes["price"]) or 0))); cost=max(0,round(float(_cell(row,indexes["cost"]) or 0)))
+        except (TypeError,ValueError): raise HTTPException(400,f"Строка {number}: цена и себестоимость должны быть числами")
+        values={"organization_id":actor.organization_id,"name":name,"product_type":product_type,"category_id":category_id,"unit":unit,"barcode":str(_cell(row,indexes["barcode"]) or "").strip() or None,"price":price,"cost":cost,"active":True}
+        item_id=str(_cell(row,indexes["id"]) or "").strip()
+        if item_id:
+            if item_id not in existing: raise HTTPException(400,f"Строка {number}: товар с указанным ID не найден")
+            supabase.table("products").update(values).eq("id",item_id).eq("organization_id",actor.organization_id).execute()
+        else: supabase.table("products").insert(values).execute()
+        imported+=1
+        if imported>5000: raise HTTPException(413,"В файле больше 5000 строк")
+    if not imported: raise HTTPException(400,"В файле нет данных")
+    return {"ok":True,"imported":imported}
+
+@app.get("/api/customers/export")
+def customers_export(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    customers=_all_rows("customers",actor.organization_id,"id,name,phone,birthday,bonus_balance")
+    rows=[[x["id"],x["name"],x.get("phone") or "",x.get("birthday") or "",x.get("bonus_balance",0)] for x in customers]
+    return _excel_response("Клиенты",["ID","Имя","Телефон","День рождения","Бонусы"],rows,"customers.xlsx")
+
+@app.post("/api/customers/import")
+async def customers_import(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    headers,rows=await _read_excel_upload(file)
+    indexes={key:_header_index(headers,*aliases) for key,aliases in {"id":("id",),"name":("имя","название"),"phone":("телефон",),"birthday":("день рождения","дата рождения"),"bonus":("бонусы","бонусный баланс")}.items()}
+    if indexes["name"] is None: raise HTTPException(400,"Не найден столбец «Имя»")
+    existing={x["id"] for x in _all_rows("customers",actor.organization_id,"id")}
+    imported=0
+    for number,row in enumerate(rows,2):
+        name=str(_cell(row,indexes["name"]) or "").strip()
+        if not name: continue
+        birthday=str(_cell(row,indexes["birthday"]) or "").strip() or None
+        if birthday and " " in birthday: birthday=birthday.split(" ")[0]
+        try: bonus=max(0,round(float(_cell(row,indexes["bonus"]) or 0)))
+        except (TypeError,ValueError): raise HTTPException(400,f"Строка {number}: бонусы должны быть числом")
+        values={"organization_id":actor.organization_id,"name":name,"phone":str(_cell(row,indexes["phone"]) or "").strip() or None,"birthday":birthday,"bonus_balance":bonus}
+        item_id=str(_cell(row,indexes["id"]) or "").strip()
+        if item_id:
+            if item_id not in existing: raise HTTPException(400,f"Строка {number}: клиент с указанным ID не найден")
+            supabase.table("customers").update(values).eq("id",item_id).eq("organization_id",actor.organization_id).execute()
+        else: supabase.table("customers").insert(values).execute()
+        imported+=1
+        if imported>5000: raise HTTPException(413,"В файле больше 5000 строк")
+    if not imported: raise HTTPException(400,"В файле нет данных")
+    return {"ok":True,"imported":imported}
+
+@app.get("/api/finance/export")
+def finance_export(date_from:str|None=None,date_to:str|None=None,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    query=supabase.table("cash_movements").select("created_at,movement_type,amount,category,note").eq("organization_id",actor.organization_id).order("created_at",desc=True)
+    if date_from: query=query.gte("created_at",date_from)
+    if date_to: query=query.lte("created_at",date_to)
+    movements=query.limit(10000).execute().data or []
+    rows=[[x["created_at"],"Доход" if x["movement_type"]=="income" else "Расход",x["amount"],x.get("category") or "",x.get("note") or ""] for x in movements]
+    return _excel_response("Транзакции",["Дата","Тип","Сумма","Категория","Комментарий"],rows,"finance.xlsx")
+
+@app.post("/api/finance/import")
+async def finance_import(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    headers,rows=await _read_excel_upload(file)
+    indexes={key:_header_index(headers,*aliases) for key,aliases in {"type":("тип",),"amount":("сумма",),"category":("категория",),"note":("комментарий","примечание")}.items()}
+    if indexes["type"] is None or indexes["amount"] is None: raise HTTPException(400,"Нужны столбцы «Тип» и «Сумма»")
+    values=[]
+    for number,row in enumerate(rows,2):
+        raw_type=str(_cell(row,indexes["type"]) or "").strip().lower()
+        if not raw_type: continue
+        movement_type="income" if raw_type in ("доход","income") else "expense" if raw_type in ("расход","expense") else None
+        try: amount=round(float(_cell(row,indexes["amount"]) or 0))
+        except (TypeError,ValueError): amount=0
+        if not movement_type or amount<=0: raise HTTPException(400,f"Строка {number}: неверный тип или сумма")
+        values.append({"organization_id":actor.organization_id,"movement_type":movement_type,"amount":amount,"category":str(_cell(row,indexes["category"]) or "").strip() or None,"note":str(_cell(row,indexes["note"]) or "").strip() or None,"created_by":actor.user_id})
+        if len(values)>5000: raise HTTPException(413,"В файле больше 5000 строк")
+    if not values: raise HTTPException(400,"В файле нет данных")
+    supabase.table("cash_movements").insert(values).execute()
+    return {"ok":True,"imported":len(values)}
