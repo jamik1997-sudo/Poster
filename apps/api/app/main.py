@@ -377,7 +377,7 @@ class CustomerIn(BaseModel):
     organization_id:str; name:str=Field(min_length=1,max_length=160); phone:str|None=None; birthday:str|None=None
 @app.post("/api/customers",status_code=201)
 def customer_create(body:CustomerIn,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier")
+    require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     return supabase.table("customers").insert(body.model_dump(exclude_none=True)).execute().data[0]
 
@@ -530,7 +530,7 @@ def warehouse_create(body:WarehouseIn,actor:Actor=Depends(require_actor)):
 
 @app.post("/api/shifts",status_code=201)
 def open_shift(body:ShiftOpen,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier")
+    require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     exists=supabase.table("shifts").select("id").eq("location_id",body.location_id).eq("status","open").limit(1).execute().data
     if exists: return exists[0]
@@ -556,7 +556,7 @@ class SaleCreate(BaseModel):
 
 @app.post("/api/sales",status_code=201)
 def create_sale(body:SaleCreate,actor:Actor=Depends(require_actor),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
-    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     try:
         if idempotency_key:
@@ -582,7 +582,7 @@ class RefundIn(BaseModel):
 
 @app.post("/api/sales/{sale_id}/refund")
 def refund_sale(sale_id:str,body:RefundIn,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier")
+    require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     settings=supabase.table("organization_settings").select("security").eq("organization_id",actor.organization_id).limit(1).execute().data
     manager_confirmation=bool(settings and settings[0].get("security",{}).get("require_manager_pin_for_refund",True))
@@ -655,7 +655,7 @@ class ShiftClose(BaseModel):
 
 @app.post("/api/shifts/{shift_id}/close")
 def close_shift(shift_id:str,body:ShiftClose,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier")
+    require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     rows=supabase.table("shifts").select("id,status").eq("id",shift_id).eq("organization_id",actor.organization_id).limit(1).execute().data
     if not rows or rows[0]["status"]!="open": raise HTTPException(400,"Смена уже закрыта или не найдена")
@@ -748,7 +748,7 @@ class InventoryPostIn(BaseModel):
     organization_id:str; warehouse_id:str; note:str|None=None; items:list[dict]=Field(min_length=1,max_length=1000)
 @app.post("/api/stock/inventory",status_code=201)
 def inventory_post(body:InventoryPostIn,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","storekeeper","cashier")
+    require_roles(actor,"owner","admin","manager","storekeeper","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     try:
         did=supabase.schema("private").rpc("submit_inventory_for_review",{"p_org":actor.organization_id,"p_warehouse":body.warehouse_id,"p_note":body.note,"p_items":body.items,"p_actor":actor.user_id}).execute().data
@@ -827,7 +827,7 @@ class CashMovementIn(BaseModel):
     organization_id:str; shift_id:str|None=None; movement_type:str; amount:int=Field(gt=0); category:str|None=None; note:str|None=Field(default=None,max_length=500)
 @app.post("/api/finance/movements",status_code=201)
 def finance_movement_create(body:CashMovementIn,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier")
+    require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id or body.movement_type not in ("income","expense"): raise HTTPException(400,"Неверная операция")
     values=body.model_dump(); values["created_by"]=actor.user_id
     return supabase.table("cash_movements").insert(values).execute().data[0]
@@ -881,7 +881,7 @@ def cafe_orders(actor:Actor=Depends(require_actor)):
     return supabase.table("orders").select("*,order_items(*)").eq("organization_id",actor.organization_id).in_("status",["open","sent","ready"]).order("created_at").execute().data
 @app.post("/api/cafe/orders",status_code=201)
 def cafe_order_create(body:OrderIn,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     if body.guest_count<1 or body.guest_count>100: raise HTTPException(400,"Неверное число гостей")
     if body.table_id:
@@ -895,7 +895,7 @@ class OrderUpdate(BaseModel):
     organization_id:str; guest_count:int|None=Field(default=None,ge=1,le=100); note:str|None=Field(default=None,max_length=500)
 @app.patch("/api/cafe/orders/{order_id}")
 def cafe_order_update(order_id:str,body:OrderUpdate,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     data=body.model_dump(exclude={"organization_id"},exclude_none=True)
     if not data: raise HTTPException(400,"Нет изменений")
@@ -911,7 +911,7 @@ class OrderItemIn(BaseModel):
     note:str|None=None
 @app.post("/api/cafe/orders/{order_id}/items",status_code=201)
 def cafe_order_item(order_id:str,body:OrderItemIn,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     if body.organization_id != actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     order=supabase.table("orders").select("id,organization_id,status").eq("id",order_id).eq("organization_id",actor.organization_id).execute().data
     product=supabase.table("products").select("id,name,price").eq("id",body.product_id).eq("organization_id",actor.organization_id).eq("active",True).execute().data
@@ -937,7 +937,7 @@ class OrderItemUpdate(BaseModel):
     organization_id:str; quantity:float|None=Field(default=None,gt=0); note:str|None=Field(default=None,max_length=500); cancelled:bool=False
 @app.patch("/api/cafe/orders/{order_id}/items/{item_id}")
 def cafe_order_item_update(order_id:str,item_id:str,body:OrderItemUpdate,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     order=supabase.table("orders").select("id").eq("id",order_id).eq("organization_id",actor.organization_id).in_("status",["open","sent","ready"]).execute().data
     item=supabase.table("order_items").select("id,unit_price,modifiers").eq("id",item_id).eq("order_id",order_id).execute().data
@@ -953,7 +953,7 @@ def cafe_order_item_update(order_id:str,item_id:str,body:OrderItemUpdate,actor:A
 class OrderTransfer(BaseModel): organization_id:str; table_id:str
 @app.post("/api/cafe/orders/{order_id}/transfer")
 def cafe_order_transfer(order_id:str,body:OrderTransfer,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     try: return {"id":supabase.rpc("transfer_cafe_order_atomic",{"p_org":actor.organization_id,"p_order":order_id,"p_table":body.table_id,"p_actor":actor.user_id}).execute().data}
     except Exception as exc: raise HTTPException(409,"Не удалось перенести заказ") from exc
@@ -961,7 +961,7 @@ def cafe_order_transfer(order_id:str,body:OrderTransfer,actor:Actor=Depends(requ
 class OrderSplit(BaseModel): organization_id:str; item_ids:list[str]=Field(min_length=1); table_id:str|None=None
 @app.post("/api/cafe/orders/{order_id}/split",status_code=201)
 def cafe_order_split(order_id:str,body:OrderSplit,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     try: return {"id":supabase.rpc("split_cafe_order_atomic",{"p_org":actor.organization_id,"p_order":order_id,"p_item_ids":body.item_ids,"p_table":body.table_id,"p_actor":actor.user_id}).execute().data}
     except Exception as exc: raise HTTPException(409,"Не удалось разделить заказ") from exc
@@ -979,7 +979,7 @@ def cafe_order_cancel(order_id:str,body:OrderCancel,actor:Actor=Depends(require_
 
 @app.post("/api/cafe/orders/{order_id}/send")
 def cafe_send(order_id:str,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     o=supabase.table("orders").select("*").eq("id",order_id).eq("organization_id",actor.organization_id).execute().data
     if not o: raise HTTPException(404)
     existing=supabase.table("kitchen_tickets").select("*").eq("order_id",order_id).in_("status",["new","cooking","ready"]).limit(1).execute().data
@@ -1077,7 +1077,7 @@ class CertificateRedeem(BaseModel):
     organization_id:str; amount:int=Field(gt=0)
 @app.post("/api/certificates/{certificate_id}/redeem")
 def certificate_redeem(certificate_id:str,body:CertificateRedeem,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier")
+    require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     rows=supabase.table("gift_certificates").select("*").eq("id",certificate_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
     if not rows: raise HTTPException(404,"Сертификат не найден")
@@ -1159,7 +1159,7 @@ class CafeCheckout(BaseModel):
     organization_id:str; warehouse_id:str; shift_id:str; method:str="cash"
 @app.post("/api/cafe/orders/{order_id}/checkout",status_code=201)
 def cafe_checkout(order_id:str,body:CafeCheckout,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier","waiter")
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     if body.method not in ("cash","card","mixed","other"): raise HTTPException(400,"Неверный способ оплаты")
     order=supabase.table("orders").select("id,status,location_id").eq("id",order_id).eq("organization_id",actor.organization_id).limit(1).execute().data
@@ -1378,7 +1378,7 @@ def employees(actor:Actor=Depends(require_actor)):
 def employee_create(body:EmployeeCreate,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
-    if body.role not in ("admin","manager","cashier","waiter","storekeeper"): raise HTTPException(400,"Неверная роль")
+    if body.role not in ("admin","manager","cashier","seller","waiter","storekeeper"): raise HTTPException(400,"Неверная роль")
     limits=supabase.table("organization_limits").select("max_users").eq("organization_id",actor.organization_id).single().execute().data
     current=supabase.table("memberships").select("id",count="exact").eq("organization_id",actor.organization_id).eq("active",True).execute()
     if limits and (current.count or len(current.data))>=limits["max_users"]: raise HTTPException(409,"Достигнут лимит сотрудников")
@@ -1415,7 +1415,7 @@ def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(re
     if rows[0]["role"]=="owner": raise HTTPException(409,"Владельца нельзя изменить")
     changes={}
     if body.role is not None:
-        if body.role not in ("admin","manager","cashier","waiter","storekeeper"): raise HTTPException(400,"Неверная роль")
+        if body.role not in ("admin","manager","cashier","seller","waiter","storekeeper"): raise HTTPException(400,"Неверная роль")
         changes["role"]=body.role
     if body.active is not None: changes["active"]=body.active
     if changes: supabase.table("memberships").update(changes).eq("id",membership_id).execute()
@@ -1448,7 +1448,7 @@ def access_roles(actor:Actor=Depends(require_actor)):
 def access_role_create(body:JobRoleIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
-    if body.role_code not in ("admin","manager","cashier","waiter","storekeeper"): raise HTTPException(400,"Неверная базовая роль")
+    if body.role_code not in ("admin","manager","cashier","seller","waiter","storekeeper"): raise HTTPException(400,"Неверная базовая роль")
     return supabase.table("job_roles").insert(body.model_dump()).execute().data[0]
 
 class RegisterIn(BaseModel):
@@ -1581,7 +1581,7 @@ class AppointmentUpdate(BaseModel):
     organization_id:str; status:str
 @app.patch("/api/appointments/{appointment_id}")
 def appointment_update(appointment_id:str,body:AppointmentUpdate,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier")
+    require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     if body.status not in ("booked","confirmed","in_progress","completed","cancelled","no_show"): raise HTTPException(400,"Неверный статус")
     rows=supabase.table("appointments").update({"status":body.status}).eq("id",appointment_id).eq("organization_id",actor.organization_id).execute().data
@@ -1594,7 +1594,7 @@ def appointments(date_from:str,date_to:str,actor:Actor=Depends(require_actor)):
 
 @app.post("/api/appointments",status_code=201)
 def appointment_create(body:AppointmentIn,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","cashier")
+    require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     from datetime import datetime,timedelta
     try: start=datetime.fromisoformat(body.starts_at.replace("Z","+00:00"))
