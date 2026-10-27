@@ -1845,3 +1845,62 @@ async def finance_import(file:UploadFile=File(...),actor:Actor=Depends(require_a
     if not values: raise HTTPException(400,"В файле нет данных")
     supabase.table("cash_movements").insert(values).execute()
     return {"ok":True,"imported":len(values)}
+
+
+# Excel registry exchange v3
+@app.get("/api/suppliers/export")
+def suppliers_export(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    suppliers=_all_rows("suppliers",actor.organization_id,"id,name,phone,note")
+    return _excel_response("Поставщики",["ID","Название","Телефон","Комментарий"],[[x["id"],x["name"],x.get("phone") or "",x.get("note") or ""] for x in suppliers],"suppliers.xlsx")
+
+@app.post("/api/suppliers/import")
+async def suppliers_import(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    headers,rows=await _read_excel_upload(file)
+    indexes={key:_header_index(headers,*aliases) for key,aliases in {"id":("id",),"name":("название","поставщик"),"phone":("телефон",),"note":("комментарий","примечание")}.items()}
+    if indexes["name"] is None: raise HTTPException(400,"Не найден столбец «Название»")
+    existing={x["id"] for x in _all_rows("suppliers",actor.organization_id,"id")}
+    imported=0
+    for number,row in enumerate(rows,2):
+        name=str(_cell(row,indexes["name"]) or "").strip()
+        if not name: continue
+        values={"organization_id":actor.organization_id,"name":name,"phone":str(_cell(row,indexes["phone"]) or "").strip() or None,"note":str(_cell(row,indexes["note"]) or "").strip() or None}
+        item_id=str(_cell(row,indexes["id"]) or "").strip()
+        if item_id:
+            if item_id not in existing: raise HTTPException(400,f"Строка {number}: поставщик с указанным ID не найден")
+            supabase.table("suppliers").update(values).eq("id",item_id).eq("organization_id",actor.organization_id).execute()
+        else: supabase.table("suppliers").insert(values).execute()
+        imported+=1
+    if not imported: raise HTTPException(400,"В файле нет данных")
+    return {"ok":True,"imported":imported}
+
+@app.get("/api/finance/categories/export")
+def finance_categories_export(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    rows=_all_rows("finance_categories",actor.organization_id,"id,name,kind,active")
+    return _excel_response("Категории",["ID","Название","Тип","Активна"],[[x["id"],x["name"],"Доход" if x["kind"]=="income" else "Расход","Да" if x.get("active",True) else "Нет"] for x in rows],"finance-categories.xlsx")
+
+@app.post("/api/finance/categories/import")
+async def finance_categories_import(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    headers,rows=await _read_excel_upload(file)
+    indexes={key:_header_index(headers,*aliases) for key,aliases in {"id":("id",),"name":("название","категория"),"kind":("тип",)}.items()}
+    if indexes["name"] is None or indexes["kind"] is None: raise HTTPException(400,"Нужны столбцы «Название» и «Тип»")
+    existing={x["id"] for x in _all_rows("finance_categories",actor.organization_id,"id")}
+    imported=0
+    for number,row in enumerate(rows,2):
+        name=str(_cell(row,indexes["name"]) or "").strip()
+        if not name: continue
+        raw_kind=str(_cell(row,indexes["kind"]) or "").strip().lower()
+        kind="income" if raw_kind in ("доход","income") else "expense" if raw_kind in ("расход","expense") else None
+        if not kind: raise HTTPException(400,f"Строка {number}: тип должен быть «Доход» или «Расход»")
+        values={"organization_id":actor.organization_id,"name":name,"kind":kind,"active":True}
+        item_id=str(_cell(row,indexes["id"]) or "").strip()
+        if item_id:
+            if item_id not in existing: raise HTTPException(400,f"Строка {number}: категория с указанным ID не найдена")
+            supabase.table("finance_categories").update(values).eq("id",item_id).eq("organization_id",actor.organization_id).execute()
+        else: supabase.table("finance_categories").insert(values).execute()
+        imported+=1
+    if not imported: raise HTTPException(400,"В файле нет данных")
+    return {"ok":True,"imported":imported}
