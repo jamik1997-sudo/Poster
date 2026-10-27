@@ -1953,3 +1953,18 @@ async def recipes_import(file:UploadFile=File(...),actor:Actor=Depends(require_a
 def platform_me(user_id:str=Depends(require_user)):
     active=bool(supabase.table("platform_admins").select("user_id").eq("user_id",user_id).eq("active",True).limit(1).execute().data)
     return {"is_platform_admin":active}
+
+
+class PlatformTrialIn(BaseModel):
+    days:int=Field(default=14,ge=1,le=90)
+
+@app.post("/api/platform/organizations/{organization_id}/trial")
+def platform_organization_trial(organization_id:str,body:PlatformTrialIn,user_id:str=Depends(require_user)):
+    require_platform_admin(user_id)
+    from datetime import datetime,timedelta,timezone
+    now=datetime.now(timezone.utc); ends=now+timedelta(days=body.days)
+    rows=supabase.table("organizations").update({"subscription_status":"trial","trial_ends_at":ends.isoformat(),"subscription_started_at":None,"subscription_ends_at":None,"suspended_at":None}).eq("id",organization_id).execute().data
+    if not rows: raise HTTPException(404,"Компания не найдена")
+    try: supabase.table("audit_logs").insert({"organization_id":organization_id,"user_id":user_id,"action":"subscription.trial_granted","entity_type":"organization","entity_id":organization_id,"details":{"days":body.days,"ends_at":ends.isoformat()}}).execute()
+    except Exception: pass
+    return {"ok":True,"trial_ends_at":ends.isoformat(),"days":body.days}
