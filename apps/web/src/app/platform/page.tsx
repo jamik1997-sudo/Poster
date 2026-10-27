@@ -29,6 +29,12 @@ export default function Platform(){
   if(!r.ok){setError("Не удалось сохранить");return false}
   await load();return true;
  }
+ async function grantTrial(org:Org){
+  setError("");setMessage("");
+  const t=await token();const r=await fetch(api+"/api/platform/organizations/"+org.id+"/trial",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+t},body:JSON.stringify({days:14})});
+  const data=await r.json().catch(()=>({}));if(!r.ok){setError(data.detail||"Не удалось выдать пробный период");return}
+  setMessage("Компании «"+org.name+"» выдано 14 дней пробной подписки.");await load();
+ }
  async function renew(org:Org,plan:"month_1"|"month_6"|"year_1"|"lifetime"){
   setError("");setMessage("");
   const saved=await change(org.id,"plan_code",plan);if(!saved)return;
@@ -88,7 +94,7 @@ export default function Platform(){
     <td><b>{x.name}</b></td>
     <td><select value={x.business_type} onChange={e=>change(x.id,"business_type",e.target.value)}><option value="retail">Магазин</option><option value="cafe">Кафе/ресторан</option><option value="services">Услуги</option><option value="hybrid">Гибрид</option></select></td>
     <td><select value={x.plan_code} onChange={e=>change(x.id,"plan_code",e.target.value)}><option value="month_1">1 месяц</option><option value="month_6">6 месяцев</option><option value="year_1">1 год</option><option value="lifetime">Безлимит</option></select></td>
-    <td><select value={x.subscription_status} onChange={e=>change(x.id,"subscription_status",e.target.value)}><option value="trial">Trial</option><option value="active">Активен</option><option value="past_due">Просрочен</option><option value="suspended">Приостановлен</option><option value="cancelled">Отменён</option></select></td><td><b>{x.plan_code==="lifetime"?"Без ограничения":x.subscription_ends_at?new Date(x.subscription_ends_at).toLocaleDateString("ru-RU"):x.trial_ends_at?new Date(x.trial_ends_at).toLocaleDateString("ru-RU"):"Не задан"}</b>{x.subscription_started_at&&<small className="cellHint">с {new Date(x.subscription_started_at).toLocaleDateString("ru-RU")}</small>}</td><td><div className="subscriptionActions"><button type="button" onClick={()=>renew(x,"month_1")}>+1 мес.</button><button type="button" onClick={()=>renew(x,"month_6")}>+6 мес.</button><button type="button" onClick={()=>renew(x,"year_1")}>+1 год</button><button type="button" onClick={()=>renew(x,"lifetime")}>∞</button></div></td>
+    <td><select value={x.subscription_status} onChange={e=>change(x.id,"subscription_status",e.target.value)}><option value="trial">Trial</option><option value="active">Активен</option><option value="past_due">Просрочен</option><option value="suspended">Приостановлен</option><option value="cancelled">Отменён</option></select></td><td><b>{x.subscription_status==="trial"&&x.trial_ends_at?new Date(x.trial_ends_at).toLocaleDateString("ru-RU"):x.plan_code==="lifetime"?"Без ограничения":x.subscription_ends_at?new Date(x.subscription_ends_at).toLocaleDateString("ru-RU"):"Не задан"}</b>{x.subscription_started_at&&<small className="cellHint">с {new Date(x.subscription_started_at).toLocaleDateString("ru-RU")}</small>}</td><td><div className="subscriptionActions"><button type="button" className="trialAction" onClick={()=>grantTrial(x)}>Пробные 14 дней</button><button type="button" onClick={()=>renew(x,"month_1")}>+1 мес.</button><button type="button" onClick={()=>renew(x,"month_6")}>+6 мес.</button><button type="button" onClick={()=>renew(x,"year_1")}>+1 год</button><button type="button" onClick={()=>renew(x,"lifetime")}>∞</button></div></td>
     <td>{x.locations}</td><td>{x.users}</td><td>{new Date(x.created_at).toLocaleDateString("ru-RU")}</td>
     <td style={{whiteSpace:"nowrap"}}>
      <button type="button" disabled={exporting===x.id} onClick={()=>exportStock(x)}>{exporting===x.id?"Экспорт...":"Экспорт Excel"}</button>
