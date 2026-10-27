@@ -26,12 +26,12 @@ export default function Platform(){
  async function change(id:string,key:"business_type"|"plan_code"|"subscription_status",value:string){
   const t=await token();
   const r=await fetch(api+"/api/platform/organizations/"+id,{method:"PATCH",headers:{"Content-Type":"application/json",Authorization:"Bearer "+t},body:JSON.stringify({[key]:value})});
-  if(!r.ok){setError("Не удалось сохранить");return}
-  await load();
+  if(!r.ok){setError("Не удалось сохранить");return false}
+  await load();return true;
  }
  async function renew(org:Org,plan:"month_1"|"month_6"|"year_1"|"lifetime"){
   setError("");setMessage("");
-  await change(org.id,"plan_code",plan);
+  const saved=await change(org.id,"plan_code",plan);if(!saved)return;
   const label={month_1:"1 месяц",month_6:"6 месяцев",year_1:"1 год",lifetime:"без ограничения"}[plan];
   setMessage("Подписка компании «"+org.name+"» продлена: "+label+".");
  }
