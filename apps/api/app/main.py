@@ -1212,7 +1212,7 @@ def require_platform_admin(user_id:str):
 @app.get("/api/platform/organizations")
 def platform_organizations(user_id:str=Depends(require_user)):
     require_platform_admin(user_id)
-    orgs=supabase.table("organizations").select("id,name,business_type,plan_code,subscription_status,trial_ends_at,created_at").order("created_at",desc=True).execute().data
+    orgs=supabase.table("organizations").select("id,name,business_type,plan_code,subscription_status,trial_ends_at,subscription_started_at,subscription_ends_at,suspended_at,created_at").order("created_at",desc=True).execute().data
     for org in orgs:
         oid=org["id"]
         org["locations"]=len(supabase.table("locations").select("id").eq("organization_id",oid).execute().data)
