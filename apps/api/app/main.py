@@ -1159,6 +1159,102 @@ def platform_clear_stock(organization_id:str,body:PlatformClearStock,user_id:str
         raise HTTPException(500,"Не удалось очистить остатки") from exc
     return {"ok":True,"cleared":affected or 0,"organization_id":organization_id}
 
+@app.get("/api/platform/organizations/{organization_id}/stock/export")
+def platform_stock_export(organization_id:str,user_id:str=Depends(require_user)):
+    require_platform_admin(user_id)
+    organizations=supabase.table("organizations").select("id,name").eq("id",organization_id).limit(1).execute().data
+    if not organizations: raise HTTPException(404,"Компания не найдена")
+    organization=organizations[0]
+    warehouses=supabase.table("warehouses").select("id,name").eq("organization_id",organization_id).order("name").execute().data or []
+    products=[]
+    offset=0
+    while True:
+        page=supabase.table("products").select("id,name,barcode,unit").eq("organization_id",organization_id).order("name").range(offset,offset+999).execute().data or []
+        products.extend(page)
+        if len(page)<1000: break
+        offset+=1000
+    if len(warehouses)*len(products)>10000:
+        raise HTTPException(413,"В экспорте больше 10000 строк. Уменьшите количество товаров или складов")
+    balances={}
+    for warehouse in warehouses:
+        rows=supabase.table("stock_balances").select("product_id,quantity").eq("warehouse_id",warehouse["id"]).execute().data or []
+        for row in rows: balances[(warehouse["id"],row["product_id"])]=row["quantity"]
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    workbook=Workbook()
+    sheet=workbook.active
+    sheet.title="Остатки"
+    headers=["Склад","Товар","Штрихкод","Ед. изм.","Остаток","ID склада","ID товара"]
+    sheet.append(headers)
+    for warehouse in warehouses:
+        for product in products:
+            sheet.append([
+                warehouse["name"],product["name"],product.get("barcode") or "",
+                product.get("unit") or "pcs",balances.get((warehouse["id"],product["id"]),0),
+                warehouse["id"],product["id"]
+            ])
+    fill=PatternFill("solid",fgColor="1F4E78")
+    for cell in sheet[1]:
+        cell.fill=fill; cell.font=Font(color="FFFFFF",bold=True); cell.alignment=Alignment(horizontal="center")
+    sheet.freeze_panes="A2"
+    sheet.auto_filter.ref=f"A1:G{max(sheet.max_row,1)}"
+    for column,width in {"A":24,"B":38,"C":20,"D":12,"E":14}.items(): sheet.column_dimensions[column].width=width
+    sheet.column_dimensions["F"].hidden=True
+    sheet.column_dimensions["G"].hidden=True
+    for cell in sheet["E"][1:]: cell.number_format="#,##0.###"
+    output=io.BytesIO(); workbook.save(output)
+    try:
+        supabase.table("audit_logs").insert({"organization_id":organization_id,"user_id":user_id,"action":"platform.stock.exported","entity_type":"organization","entity_id":organization_id,"details":{"rows":len(warehouses)*len(products)}}).execute()
+    except Exception: pass
+    filename=f"poster-stock-{organization_id}.xlsx"
+    return Response(output.getvalue(),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":f'attachment; filename="{filename}"',"Cache-Control":"no-store"})
+
+@app.post("/api/platform/organizations/{organization_id}/stock/import")
+async def platform_stock_import(organization_id:str,file:UploadFile=File(...),user_id:str=Depends(require_user)):
+    require_platform_admin(user_id)
+    if not file.filename or not file.filename.lower().endswith((".xlsx",".xlsm")):
+        raise HTTPException(400,"Выберите Excel-файл XLSX")
+    if not supabase.table("organizations").select("id").eq("id",organization_id).limit(1).execute().data:
+        raise HTTPException(404,"Компания не найдена")
+    raw=await file.read(10*1024*1024+1)
+    if len(raw)>10*1024*1024: raise HTTPException(413,"Файл больше 10 МБ")
+    from decimal import Decimal, InvalidOperation
+    from openpyxl import load_workbook
+    try:
+        sheet=load_workbook(io.BytesIO(raw),read_only=True,data_only=True).active
+        values=sheet.iter_rows(values_only=True)
+        headers=[str(x or "").strip().lower() for x in next(values)]
+    except Exception as exc:
+        raise HTTPException(400,"Не удалось прочитать Excel-файл") from exc
+    required={"id склада","id товара","остаток"}
+    if not required.issubset(set(headers)):
+        raise HTTPException(400,"Используйте файл, скачанный кнопкой «Экспорт Excel»")
+    indexes={name:headers.index(name) for name in required}
+    rows=[]; pairs=set()
+    for number,row in enumerate(values,start=2):
+        warehouse_id=str(row[indexes["id склада"]] or "").strip()
+        product_id=str(row[indexes["id товара"]] or "").strip()
+        raw_quantity=row[indexes["остаток"]]
+        if not warehouse_id and not product_id and raw_quantity in (None,""): continue
+        try:
+            quantity=Decimal(str(raw_quantity))
+            if not quantity.is_finite() or quantity<0: raise InvalidOperation
+        except (InvalidOperation,ValueError):
+            raise HTTPException(400,f"Строка {number}: остаток должен быть числом от 0")
+        pair=(warehouse_id,product_id)
+        if not warehouse_id or not product_id or pair in pairs:
+            raise HTTPException(400,f"Строка {number}: неверный или повторяющийся товар/склад")
+        pairs.add(pair)
+        rows.append({"warehouse_id":warehouse_id,"product_id":product_id,"quantity":str(quantity)})
+        if len(rows)>10000: raise HTTPException(413,"В файле больше 10000 строк")
+    if not rows: raise HTTPException(400,"В файле нет данных")
+    try:
+        imported=supabase.schema("private").rpc("import_stock_balances",{"p_org":organization_id,"p_actor":user_id,"p_rows":rows}).execute().data
+    except Exception as exc:
+        raise HTTPException(400,"Импорт не выполнен. Не меняйте скрытые ID склада и товара") from exc
+    return {"ok":True,"imported":imported or 0}
+
 # Employees, branch access, and service appointments are backend-only writes.
 class EmployeeCreate(BaseModel):
     organization_id:str
