@@ -1904,3 +1904,46 @@ async def finance_categories_import(file:UploadFile=File(...),actor:Actor=Depend
         imported+=1
     if not imported: raise HTTPException(400,"В файле нет данных")
     return {"ok":True,"imported":imported}
+
+
+# Recipe Excel exchange
+@app.get("/api/recipes/export")
+def recipes_export(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    recipe_rows=recipes(actor) or []
+    product_units={x["id"]:x.get("unit","") for x in _all_rows("products",actor.organization_id,"id,unit")}
+    rows=[]
+    for recipe in recipe_rows:
+        for item in recipe.get("recipe_items") or []:
+            ingredient=item.get("products") or {}
+            rows.append([recipe["product_id"],recipe["products"]["name"],item["ingredient_id"],ingredient.get("name",""),item["quantity"],product_units.get(item["ingredient_id"],"")])
+    return _excel_response("Техкарты",["ID техкарты","Тех. карта","ID ингредиента","Ингредиент","Количество","Ед. измерения"],rows,"recipes.xlsx")
+
+@app.post("/api/recipes/import")
+async def recipes_import(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    headers,rows=await _read_excel_upload(file)
+    indexes={key:_header_index(headers,*aliases) for key,aliases in {
+        "product_id":("id техкарты","id блюда","product_id"),"ingredient_id":("id ингредиента","ingredient_id"),"quantity":("количество","quantity")
+    }.items()}
+    if any(indexes[key] is None for key in ("product_id","ingredient_id","quantity")): raise HTTPException(400,"Не меняйте столбцы ID техкарты, ID ингредиента и Количество")
+    grouped={}
+    for number,row in enumerate(rows,2):
+        product_id=str(_cell(row,indexes["product_id"]) or "").strip()
+        ingredient_id=str(_cell(row,indexes["ingredient_id"]) or "").strip()
+        if not product_id and not ingredient_id: continue
+        try: quantity=float(_cell(row,indexes["quantity"]))
+        except (TypeError,ValueError): quantity=0
+        if not product_id or not ingredient_id or product_id==ingredient_id or quantity<=0: raise HTTPException(400,f"Строка {number}: неверная техкарта, ингредиент или количество")
+        items=grouped.setdefault(product_id,[])
+        if any(x["ingredient_id"]==ingredient_id for x in items): raise HTTPException(400,f"Строка {number}: ингредиент повторяется в техкарте")
+        items.append({"ingredient_id":ingredient_id,"quantity":quantity})
+        if sum(len(x) for x in grouped.values())>10000: raise HTTPException(413,"В файле больше 10000 строк")
+    if not grouped: raise HTTPException(400,"В файле нет данных")
+    all_ids=set(grouped)
+    for items in grouped.values(): all_ids.update(x["ingredient_id"] for x in items)
+    allowed={x["id"] for x in supabase.table("products").select("id").eq("organization_id",actor.organization_id).in_("id",list(all_ids)).execute().data or []}
+    if allowed!=all_ids: raise HTTPException(400,"Файл содержит товары из другой организации или удалённые позиции")
+    for product_id,items in grouped.items():
+        supabase.rpc("save_recipe_atomic",{"p_org":actor.organization_id,"p_product":product_id,"p_items":items,"p_actor":actor.user_id}).execute()
+    return {"ok":True,"imported":len(grouped),"rows":sum(len(x) for x in grouped.values())}
