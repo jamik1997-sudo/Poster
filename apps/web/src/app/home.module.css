@@ -15,3 +15,13 @@
 @media(max-width:1000px){.wrap{padding:0 28px}.navLinks{gap:17px}.hero{padding:48px 35px;gap:35px}.section h2,.showcase h2,.audience h2{font-size:35px}.subHero h1,.businessHero h1{font-size:44px}}
 @media(max-width:850px){.mainNav{min-height:78px}.hero{grid-template-columns:1fr;padding:45px 32px;min-height:0}.hero h1{font-size:58px}.screen{width:100%;max-width:510px;margin:15px auto}.navExpanded{top:72px}.sectionHeading{gap:25px}.showcase{padding:40px}.subHero,.businessHero{padding:40px;gap:35px}.priceHero h1{font-size:43px}.helpLayout{grid-template-columns:1fr}.helpLayout aside{display:none}}
 @media(max-width:540px){.wrap{padding:0 18px}.logo{font-size:18px}.logo span{width:30px;height:30px}.mainNav{gap:8px;min-height:72px}.desktopActions .button{font-size:9px;padding:0 10px;min-height:37px}.hero{padding:34px 23px;margin-top:18px;border-radius:14px;gap:28px}.hero h1{font-size:44px;letter-spacing:-1.8px}.hero p{font-size:16px}.screen{border-width:5px;border-radius:12px}.proof div{padding:23px 13px}.proof strong{font-size:22px}.section{padding:58px 0}.section h2,.showcase h2,.audience h2,.pricingHead h2,.faqSection h2{font-size:30px;letter-spacing:-1px}.showcase,.audience{padding:32px 23px;border-radius:14px}.finalCta{padding:45px 24px;border-radius:14px}.finalCta h2{font-size:31px}.subHero,.businessHero{padding:32px 23px;border-radius:14px}.subHero h1,.businessHero h1,.priceHero h1{font-size:35px;letter-spacing:-1.2px}.priceHero{text-align:left;padding:35px 0 20px}.priceHero p{font-size:15px}.productVisual,.formatCard{min-height:230px;padding:25px}.subContent h2{font-size:29px}.resultBlock h2{font-size:28px}.footer{gap:30px}.helpLayout{padding-bottom:55px}}
+
+/* Consistent menu chevrons */
+.navGroup>button{display:flex;align-items:center;justify-content:center;gap:7px;line-height:1.3}
+.navChevron{display:block;flex:none;align-self:center;color:#6d7d74;transition:transform .18s ease}
+.navGroup>button[aria-expanded=true] .navChevron{transform:rotate(180deg);color:#24583b}
+.navGroup>button:hover .navChevron{color:#24583b}
+.card a>span{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:0;border-radius:50%;background:#edf4e7;font-size:17px;line-height:1}
+.card a{align-items:center;min-height:45px}
+@media(max-width:850px){.navGroup>button{justify-content:space-between}.navChevron{width:18px;height:18px}}
+@media(prefers-reduced-motion:reduce){.navChevron{transition:none}}
