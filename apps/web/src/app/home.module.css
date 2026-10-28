@@ -25,3 +25,53 @@
 .card a{align-items:center;min-height:45px}
 @media(max-width:850px){.navGroup>button{justify-content:space-between}.navChevron{width:18px;height:18px}}
 @media(prefers-reduced-motion:reduce){.navChevron{transition:none}}
+
+/* Mobile-first usability pass */
+@media(max-width:850px){
+ .page{overflow-x:clip}.page *{box-sizing:border-box}.wrap{padding-left:max(22px,env(safe-area-inset-left));padding-right:max(22px,env(safe-area-inset-right))}
+ .mainNav{min-height:76px;gap:12px}.mobileToggle{width:44px;height:44px;border-radius:12px;font-size:22px;background:#f5f8f0}
+ .navExpanded{top:72px;max-height:calc(100dvh - 90px);padding:12px;border-radius:16px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+ .navGroup>button,.directNav{min-height:54px;padding:17px 15px;font-size:16px}
+ .megaMenu,.helpMenu{gap:12px;padding:17px 6px;background:#f5f8ef}.megaMenu a{min-height:61px;padding:13px 12px}.megaMenu b{font-size:15px}.megaMenu a span{font-size:12px;line-height:1.5}.megaMenu small{font-size:10px}
+ .mobileActions{padding:19px 10px 8px}.mobileActions>a:first-child{min-height:44px;display:grid;place-items:center}.mobileActions .button{min-height:50px}
+ .hero,.subHero,.businessHero{grid-template-columns:minmax(0,1fr)}.heroCopy,.showcaseCopy{min-width:0}
+ .sectionHeading,.pricingHead{grid-template-columns:1fr;gap:18px}.intro,.pricingHead>p{max-width:600px;font-size:15px;line-height:1.7}
+ .steps{gap:14px}.steps article{padding:25px}.section{scroll-margin-top:20px}
+ .subContent{grid-template-columns:1fr;gap:22px}.benefitList article{padding:24px 23px 24px 65px}.benefitList article>span{left:22px;top:27px}
+ .helpLayout{gap:20px}.helpLayout aside{display:none}.simpleFooter{gap:25px}.simpleFooter>div{flex-wrap:wrap;gap:12px 24px}.simpleFooter a{min-height:44px;display:inline-flex;align-items:center}
+}
+@media(max-width:600px){
+ .wrap{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+ .mainNav{min-height:72px;gap:8px}.mainNav .logo{font-size:20px;letter-spacing:-.7px;display:flex;align-items:center}.mainNav .logo span{width:33px;height:33px;margin-right:8px}
+ .desktopActions{display:none}.mobileToggle{margin-left:auto;flex:none}.navExpanded{top:67px}
+ .hero{padding:30px 22px;margin-top:16px;border-radius:18px;gap:30px}
+ .eyebrow,.lightEyebrow{font-size:10px;line-height:1.6;letter-spacing:1.25px}
+ .hero h1{font-size:clamp(38px,10.5vw,57px);line-height:1.04;letter-spacing:-1.9px;margin:18px 0}
+ .hero p{font-size:16px;line-height:1.65;margin:0}.cta{margin-top:24px;gap:11px;flex-direction:column}
+ .button,.lightButton{min-height:52px;padding:14px 18px;font-size:14px;white-space:normal;text-align:center;line-height:1.4;border-radius:10px}
+ .hero .button{width:100%}.heroNote{gap:8px;flex-direction:column;margin-top:17px;font-size:11px}
+ .screen{width:100%;max-width:440px;margin:0 auto 5px;transform:none;border-width:5px;border-radius:13px;box-shadow:0 15px 28px #203b2c16}
+ .screenHead{font-size:9px;padding:12px 9px;gap:5px}.screenBody{grid-template-columns:minmax(0,1fr) 87px;padding:8px;gap:7px}
+ .tile{min-height:82px;padding:10px 7px}.tile span{font-size:25px;margin-bottom:8px}.tile b{font-size:9px}.receipt{font-size:9px;padding-left:7px}.receipt p{font-size:9px;line-height:1.8}.receipt>b{font-size:10px;margin-bottom:10px}.receipt strong{font-size:11px}.receipt em{font-size:9px;padding:7px 2px}
+ .proof{grid-template-columns:1fr 1fr;margin-top:8px}.proof div{padding:23px 14px}.proof strong{font-size:23px;letter-spacing:-.6px}.proof span{font-size:11px;line-height:1.5}.proof div:nth-child(-n+2){border-bottom:1px solid #edf0e9}
+ .section{padding:55px 0}.section h2,.showcase h2,.audience h2,.pricingHead h2,.faqSection h2{font-size:30px;line-height:1.18;letter-spacing:-1px;margin-top:12px}
+ .steps,.featureGrid,.pricingGrid{grid-template-columns:minmax(0,1fr);margin-top:25px;gap:14px}
+ .steps article{padding:24px}.steps h3{margin:18px 0 9px}.steps p{font-size:14px}
+ .showcase{padding:30px 22px;gap:28px;margin:0;border-radius:17px}.showcaseCopy p{font-size:15px;line-height:1.75}.showcaseCopy ul{font-size:13px;line-height:2}.showcaseCopy>a{font-size:14px;min-height:44px;display:flex;align-items:center}
+ .visualSales{min-height:270px;padding:17px}.miniTop{font-size:9px;align-items:center;gap:8px}.miniTop b{padding:7px}.salesChart{height:135px;gap:7px;margin:24px 0 16px;padding:0 5px}.salesNumbers strong{font-size:15px}
+ .card{padding:25px;border-radius:14px}.card h3{font-size:21px;margin:20px 0 10px}.card p{min-height:0;font-size:15px;line-height:1.7}.card a{min-height:48px;font-size:13px;margin-top:20px}
+ .audience{padding:33px 23px;gap:25px;border-radius:17px;margin:0}.audience p{font-size:15px;line-height:1.7}.businessGrid{grid-template-columns:1fr 1fr;gap:8px}.businessGrid span{flex-direction:column;align-items:flex-start;gap:9px;padding:15px 12px;font-size:12px;min-height:90px}
+ .price{padding:28px 24px;border-radius:15px}.price h3{font-size:20px}.price>strong{font-size:56px;margin:25px 0 7px}.price>small{font-size:13px}.price ul{font-size:14px;line-height:2.35}.price .button{width:100%}.badge{top:20px;right:18px;font-size:9px}
+ .trial{padding:24px 22px;gap:22px;border-radius:14px;flex-direction:column;align-items:stretch}.trial>div{gap:14px;align-items:center}.trial>div>span{font-size:45px}.trial p{font-size:13px;line-height:1.6}.trial .button{width:100%}
+ .finalCta{padding:43px 24px;margin:0 0 55px;border-radius:17px}.finalCta h2{font-size:32px;line-height:1.15;letter-spacing:-1.1px}.finalCta>p{font-size:15px;line-height:1.7}.finalCta .cta{align-items:stretch}.finalCta .cta>a:last-child{min-height:44px;justify-content:center}
+ .faqSection{grid-template-columns:1fr;gap:20px;padding-bottom:55px}.faqSection>div:first-child>p{font-size:14px;line-height:1.7}.faq{margin:10px 0;border-radius:11px}.faq summary{padding:19px 18px;min-height:64px;font-size:15px;line-height:1.5;gap:18px;align-items:center}.faq summary:after{flex:none}.faq p{padding:0 18px 20px;font-size:14px;line-height:1.8}
+ .footer{grid-template-columns:1fr 1fr;gap:30px 20px;padding:35px 4px}.footerBrand{grid-column:1/-1}.footerBrand p{max-width:320px}.footer>div:not(:first-child){gap:4px;font-size:13px}.footer>div>a{display:flex;align-items:center;min-height:42px}.footer>div>b{margin-bottom:10px}.footer>small{padding-top:8px}
+ .subHero,.businessHero{padding:30px 22px;margin:16px 0 45px;border-radius:17px;gap:28px;min-height:0}
+ .subHero h1,.businessHero h1{font-size:clamp(32px,8.8vw,44px);letter-spacing:-1.3px;line-height:1.12;margin:15px 0 18px}.subHero p,.businessHero p{font-size:16px;line-height:1.7}.backLink{font-size:11px;margin-bottom:24px;min-height:30px}.textLink{min-height:44px;justify-content:center}.businessHero .button{width:100%;margin-top:12px}
+ .productVisual,.formatCard{min-height:240px;padding:26px;border-radius:13px}.productVisual>span,.formatCard>span{font-size:52px}.productVisual>b,.formatCard>b{font-size:22px}.productVisual small,.formatCard small{font-size:11px;line-height:1.6}
+ .subContent{padding:0 0 50px}.subContent h2{font-size:28px;line-height:1.2}.benefitList article{padding:23px 20px 23px 58px}.benefitList article>span{left:19px}.benefitList h3{font-size:18px;line-height:1.4}.benefitList p{font-size:14px}
+ .resultBlock{padding:39px 23px;margin-bottom:45px;border-radius:17px}.resultBlock h2{font-size:28px;line-height:1.2}.resultBlock .lightButton{width:100%}
+ .priceHero{padding:35px 5px 15px;text-align:left}.priceHero h1{font-size:35px;line-height:1.13;letter-spacing:-1.2px;margin:15px 0 18px}.priceHero p{font-size:16px;line-height:1.7}.helpLayout{padding:12px 0 45px}
+ .simpleFooter{padding:28px 3px 35px;margin-top:20px;align-items:flex-start;flex-direction:column;gap:18px}
+}
+@media(max-width:360px){.hero{padding:27px 17px}.hero h1{font-size:37px}.screenHead>span{display:none}.screenBody{grid-template-columns:minmax(0,1fr) 78px}.receipt strong{font-size:10px}.businessGrid{grid-template-columns:1fr}.priceHero h1{font-size:31px}}
