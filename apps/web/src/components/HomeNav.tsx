@@ -45,16 +45,16 @@ export default function HomeNav(){
   return()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape)}
  },[]);
  function close(){setOpen(null);setMobile(false)}
- return <nav ref={root} className={s.mainNav} aria-label="Главное меню">
+ return <nav ref={root} className={s.mainNav} aria-label="Главное меню" onMouseLeave={()=>{if(window.matchMedia("(hover: hover) and (pointer: fine)").matches)setOpen(null)}}>
   <Link className={s.logo} href="/" onClick={close}><span>P</span>Poster Next</Link>
   <button className={s.mobileToggle} aria-label={mobile?"Закрыть меню":"Открыть меню"} aria-expanded={mobile} aria-controls="public-navigation" onClick={()=>{setMobile(!mobile);setOpen(null)}}>{mobile?"✕":"☰"}</button>
   <div id="public-navigation" className={s.navLinks+" "+(mobile?s.navExpanded:"")}>
-   {menus.slice(0,2).map(menu=><div className={s.navGroup} key={menu.title}>
+   {menus.slice(0,2).map(menu=><div className={s.navGroup} key={menu.title} onMouseEnter={()=>{if(window.matchMedia("(hover: hover) and (pointer: fine)").matches)setOpen(menu.title)}}>
     <button aria-expanded={open===menu.title} aria-controls={"menu-"+menu.title} onClick={()=>setOpen(open===menu.title?null:menu.title)}>{menu.title}<svg className={s.navChevron} width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 10 5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
     {open===menu.title&&<div id={"menu-"+menu.title} className={s.megaMenu}>{menu.groups.map(group=><div key={group.title}><small>{group.title}</small>{group.items.map(([title,desc,href])=><Link key={title} href={href} onClick={close}><b>{title}</b><span>{desc}</span></Link>)}</div>)}</div>}
    </div>)}
    <Link className={s.directNav} href="/pricing" onClick={close}>Цены</Link>
-   {menus.slice(2).map(menu=><div className={s.navGroup} key={menu.title}>
+   {menus.slice(2).map(menu=><div className={s.navGroup} key={menu.title} onMouseEnter={()=>{if(window.matchMedia("(hover: hover) and (pointer: fine)").matches)setOpen(menu.title)}}>
     <button aria-expanded={open===menu.title} aria-controls="help-menu" onClick={()=>setOpen(open===menu.title?null:menu.title)}>{menu.title}<svg className={s.navChevron} width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 10 5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
     {open===menu.title&&<div id="help-menu" className={s.megaMenu+" "+s.helpMenu}>{menu.groups.map(group=><div key={group.title}><small>{group.title}</small>{group.items.map(([title,desc,href])=><Link key={title} href={href} onClick={close}><b>{title}</b><span>{desc}</span></Link>)}</div>)}</div>}
    </div>)}
