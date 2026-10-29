@@ -10,6 +10,9 @@ type Product = {
   price: number;
   barcode?: string | null;
   parent_product_id?: string | null;
+  variant_name?: string | null;
+  category_id?: string | null;
+  product_type?: string;
 };
 type Customer = { id: string; name: string; phone?: string | null };
 type Certificate = {
@@ -55,7 +58,26 @@ export default function Pos() {
     [cashAmount, setCashAmount] = useState(0),
     [lastReceipt, setLastReceipt] = useState<number | null>(null),
     [tools, setTools] = useState(false);
+  const [categories,setCategories]=useState<{id:string;name:string}[]>([]);
+  const [category,setCategory]=useState("");
+  const [variantProduct,setVariantProduct]=useState<Product|null>(null);
   const router = useRouter();
+  async function refreshCatalog(){
+    if(!org||!navigator.onLine)return;
+    if(Object.values(cart).some(n=>n>0)){setMessage("Завершите чек перед обновлением меню");return;}
+    try{
+      const [p,c]=await Promise.all([api<Product[]>("/api/products",org),api<{id:string;name:string}[]>("/api/categories",org)]);
+      setProducts(p);setCategories(c);setVariantProduct(null);
+      const cached=await cacheGet<Record<string,unknown>>("pos:"+org);
+      if(cached)await cacheSet("pos:"+org,{...cached,products:p,categories:c});
+      setMessage("Меню обновлено");
+    }catch(e){setMessage(e instanceof Error?e.message:"Ошибка обновления меню");}
+  }
+  useEffect(()=>{
+    const refresh=()=>{if(document.visibilityState==="visible"&&!Object.values(cart).some(n=>n>0))void refreshCatalog()};
+    window.addEventListener("focus",refresh);window.addEventListener("online",refresh);
+    return()=>{window.removeEventListener("focus",refresh);window.removeEventListener("online",refresh)};
+  },[org,cart]);
   async function sync() {
     if (!org) return;
     const left = await flushQueue((x: Queued) =>
@@ -72,14 +94,16 @@ export default function Pos() {
     getContext()
       .then(async (c) => {
         setOrg(c.organization_id);
-        const [p, s, cfg, clients, certs] = await Promise.all([
+        const [p, s, cfg, clients, certs, cats] = await Promise.all([
           api<Product[]>("/api/products", c.organization_id),
           api<Setup>("/api/setup", c.organization_id),
           api<ReceiptSettings>("/api/settings", c.organization_id),
           api<Customer[]>("/api/customers", c.organization_id),
           api<Certificate[]>("/api/certificates", c.organization_id),
+          api<{id:string;name:string}[]>("/api/categories",c.organization_id),
         ]);
         setProducts(p);
+        setCategories(cats);
         setSetup(s);
         setReceipt(cfg.receipt);
         setCustomers(clients);
@@ -91,15 +115,15 @@ export default function Pos() {
           ),
         );
         localStorage.setItem("poster-last-org",c.organization_id);
-        await cacheSet("pos:"+c.organization_id,{products:p,setup:s,receipt:cfg.receipt,customers:clients,certificates:certs});
+        await cacheSet("pos:"+c.organization_id,{products:p,setup:s,receipt:cfg.receipt,customers:clients,certificates:certs,categories:cats});
       })
-      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setSetup(cached.setup);setReceipt(cached.receipt);setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
+      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[];categories?:{id:string;name:string}[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setCategories(cached.categories||[]);setSetup(cached.setup);setReceipt(cached.receipt);setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
   }, [router]);
-  const list = products.filter(
-    (p) => !products.some(v=>v.parent_product_id===p.id) && (
-      p.name.toLowerCase().includes(q.toLowerCase()) ||
-      (p.barcode || "").includes(q)),
-  );
+  const sellable=products.filter(p=>p.product_type==="product"||p.product_type==="dish");
+  const variantsOf=(id:string)=>sellable.filter(v=>v.parent_product_id===id);
+  const roots=sellable.filter(p=>!p.parent_product_id||!sellable.some(b=>b.id===p.parent_product_id));
+  const list=roots.filter(p=>(!category||(p.category_id||"none")===category)&&[p,...variantsOf(p.id)].some(v=>v.name.toLowerCase().includes(q.toLowerCase())||(v.barcode||"").includes(q)));
+  const visibleCategories=categories.filter(c=>roots.some(p=>p.category_id===c.id));
   const subtotal = useMemo(
     () => products.reduce((s, p) => s + (cart[p.id] || 0) * p.price, 0),
     [products, cart],
@@ -237,23 +261,32 @@ export default function Pos() {
           </div>
         )}
         <div className="cats">
-          <button className="active">Все товары</button>
-          <button disabled>{products.length} позиций</button>
+          <button className={!category?"active":""} onClick={()=>setCategory("")}>Все товары</button>
+          {visibleCategories.map(c=><button key={c.id} className={category===c.id?"active":""} onClick={()=>setCategory(c.id)}>{c.name}</button>)}
+          {roots.some(p=>!p.category_id)&&<button className={category==="none"?"active":""} onClick={()=>setCategory("none")}>Без категории</button>}
+          <button onClick={refreshCatalog}>Обновить меню</button>
         </div>
+        {list.length===0&&<p role="status">Товары не найдены</p>}
         <div className="products">
           {list.map((p) => (
             <button
               className="product"
-              onClick={() => change(p.id, 1)}
+              onClick={() => variantsOf(p.id).length?setVariantProduct(p):change(p.id,1)}
               key={p.id}
             >
               <span>▦</span>
               <b>{p.name}</b>
-              <small>{p.price.toLocaleString("ru-RU")} сум</small>
+              <small>{variantsOf(p.id).length?"от "+Math.min(...variantsOf(p.id).map(v=>v.price)).toLocaleString("ru-RU"):p.price.toLocaleString("ru-RU")} сум</small>
+              {variantsOf(p.id).length>0&&<small>Выбрать вариант</small>}
             </button>
           ))}
         </div>
       </section>
+      {variantProduct&&<div className="drawerBackdrop" onKeyDown={e=>{if(e.key==="Escape")setVariantProduct(null)}} onMouseDown={e=>{if(e.target===e.currentTarget)setVariantProduct(null)}}><section role="dialog" aria-modal="true" aria-label={"Варианты "+variantProduct.name} style={{background:"white",padding:24,borderRadius:16,width:"min(480px, calc(100vw - 32px))",maxHeight:"85vh",overflowY:"auto",margin:"auto"}}>
+        <div className="panelTitle"><h2>{variantProduct.name}</h2><button autoFocus aria-label="Закрыть" onClick={()=>setVariantProduct(null)}>×</button></div>
+        <p>Выберите вариант</p>
+        {variantsOf(variantProduct.id).map(v=><button key={v.id} style={{display:"flex",justifyContent:"space-between",width:"100%",padding:16,marginTop:8}} onClick={()=>{change(v.id,1);setVariantProduct(null)}}><b>{v.variant_name||v.name}</b><span>{v.price.toLocaleString("ru-RU")} сум</span></button>)}
+      </section></div>}
       <aside className="cart">
         <div className="cartHead"><PosCashMovement/>
           <div>
