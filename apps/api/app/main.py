@@ -1220,6 +1220,7 @@ def platform_organizations(user_id:str=Depends(require_user)):
     return orgs
 
 class PlatformOrganizationUpdate(BaseModel):
+    name:str|None=Field(default=None,min_length=1,max_length=120)
     business_type:str|None=None
     plan_code:str|None=None
     subscription_status:str|None=None
@@ -1228,6 +1229,9 @@ class PlatformOrganizationUpdate(BaseModel):
 def platform_organization_update(organization_id:str,body:PlatformOrganizationUpdate,user_id:str=Depends(require_user)):
     require_platform_admin(user_id)
     data=body.model_dump(exclude_none=True)
+    if "name" in data:
+        data["name"]=data["name"].strip()
+        if not data["name"]: raise HTTPException(400,"Укажите название фирмы")
     allowed_types={"retail","cafe","services","hybrid"}
     allowed_plans={"month_1","month_6","year_1","lifetime"}
     allowed_status={"trial","active","past_due","suspended","cancelled"}
