@@ -2061,11 +2061,29 @@ async def poster_statistics_commit(section:str,file:UploadFile=File(...),actor:A
     except Exception as exc: raise HTTPException(400,"Не удалось сохранить отчёт. Возможно, файл уже загружен.") from exc
     return {"id":result[0]["id"],"imported":parsed["row_count"]}
 
+
+def _poster_stat_filtered(section,organization_id,search="",date_from=None,date_to=None):
+    if section not in POSTER_STAT_HEADERS: raise HTTPException(400,"Неверный раздел")
+    reports=supabase.table("poster_statistics_imports").select("*").eq("organization_id",organization_id).eq("section",section).order("created_at",desc=True).limit(1).execute().data
+    if not reports: return {"headers":[],"rows":[],"row_count":0}
+    report=reports[0]
+    rows=report["rows"]
+    if search: rows=[r for r in rows if search.casefold() in " ".join(str(v or "") for v in r).casefold()]
+    if section in ("sales","payments","receipts") and (date_from or date_to):
+        index=3 if section=="receipts" else 0
+        rows=[r for r in rows if (not date_from or str(r[index] or "")[:10]>=date_from) and (not date_to or str(r[index] or "")[:10]<=date_to)]
+    return {key:value for key,value in report.items() if key not in ("rows","organization_id","created_by","file_hash")} | {"rows":rows,"row_count":len(rows)}
+
 @app.get("/api/statistics/import/{section}")
-def poster_statistics_read(section:str,offset:int=0,actor:Actor=Depends(require_actor)):
+def poster_statistics_read(section:str,offset:int=0,search:str="",date_from:str|None=None,date_to:str|None=None,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
-    if section not in POSTER_STAT_HEADERS or offset<0: raise HTTPException(400,"Неверный раздел или страница")
-    rows=supabase.table("poster_statistics_imports").select("*").eq("organization_id",actor.organization_id).eq("section",section).order("created_at",desc=True).limit(1).execute().data
-    if not rows:return {"headers":[],"rows":[],"row_count":0}
-    report=rows[0]
-    return {key:value for key,value in report.items() if key not in ("rows","organization_id","created_by","file_hash")} | {"rows":report["rows"][offset:offset+100]}
+    if offset<0: raise HTTPException(400,"Неверная страница")
+    result=_poster_stat_filtered(section,actor.organization_id,search,date_from,date_to)
+    result["rows"]=result["rows"][offset:offset+100]
+    return result
+
+@app.get("/api/statistics/export/{section}")
+def poster_statistics_export(section:str,search:str="",date_from:str|None=None,date_to:str|None=None,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    result=_poster_stat_filtered(section,actor.organization_id,search,date_from,date_to)
+    return _excel_response("Poster",result["headers"],result["rows"],"poster-"+section+".xlsx")
