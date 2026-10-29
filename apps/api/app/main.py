@@ -1972,3 +1972,29 @@ def platform_organization_trial(organization_id:str,body:PlatformTrialIn,user_id
     try: supabase.table("audit_logs").insert({"organization_id":organization_id,"user_id":user_id,"action":"subscription.trial_granted","entity_type":"organization","entity_id":organization_id,"details":{"days":body.days,"ends_at":ends.isoformat()}}).execute()
     except Exception: pass
     return {"ok":True,"trial_ends_at":ends.isoformat(),"days":body.days}
+
+
+@app.get("/api/platform/organizations/{organization_id}/users")
+def platform_organization_users(organization_id:str,user_id:str=Depends(require_user)):
+    require_platform_admin(user_id)
+    rows=supabase.table("memberships").select("id,user_id,role,active").eq("organization_id",organization_id).execute().data
+    for row in rows:
+        account=supabase.auth.admin.get_user_by_id(row["user_id"])
+        row["email"]=account.user.email if account.user else ""
+    return rows
+
+class PlatformPasswordUpdate(BaseModel):
+    password:str=Field(min_length=10,max_length=128)
+
+@app.post("/api/platform/organizations/{organization_id}/users/{target_user_id}/password")
+def platform_user_password(organization_id:str,target_user_id:str,body:PlatformPasswordUpdate,user_id:str=Depends(require_user)):
+    require_platform_admin(user_id)
+    member=supabase.table("memberships").select("id").eq("organization_id",organization_id).eq("user_id",target_user_id).limit(1).execute().data
+    if not member: raise HTTPException(404,"Пользователь фирмы не найден")
+    protected=supabase.table("platform_admins").select("user_id").eq("user_id",target_user_id).eq("active",True).limit(1).execute().data
+    if protected: raise HTTPException(403,"Пароль супер-администратора меняется в личных настройках")
+    try:
+        supabase.auth.admin.update_user_by_id(target_user_id,{"password":body.password})
+    except Exception as exc:
+        raise HTTPException(400,"Не удалось изменить пароль") from exc
+    return {"ok":True}
