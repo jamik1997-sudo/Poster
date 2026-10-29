@@ -242,6 +242,8 @@ class ProductIn(BaseModel):
     unit:str="pcs"
     category_id:str|None=None
     product_type:str="product"
+    parent_product_id:str|None=None
+    variant_name:str|None=Field(default=None,min_length=1,max_length=100)
 
 @app.post("/api/products",status_code=201)
 def create_product(body:ProductIn,actor:Actor=Depends(require_actor)):
@@ -250,8 +252,24 @@ def create_product(body:ProductIn,actor:Actor=Depends(require_actor)):
         raise HTTPException(403,"Организация не совпадает")
     if body.product_type not in ("product","dish","ingredient","semi_finished"):
         raise HTTPException(400,"Неверный тип позиции")
+    values=body.model_dump(exclude_none=True)
+    if body.parent_product_id:
+        parents=supabase.table("products").select("id,name,product_type,category_id,parent_product_id").eq("id",body.parent_product_id).eq("organization_id",actor.organization_id).eq("active",True).execute().data
+        if not parents or parents[0].get("parent_product_id"):
+            raise HTTPException(400,"Основной товар не найден или сам является вариантом")
+        parent=parents[0]
+        if parent["product_type"] not in ("product","dish"):
+            raise HTTPException(400,"Варианты доступны для товаров и блюд")
+        variant=(body.variant_name or body.name).strip()
+        if not variant: raise HTTPException(400,"Введите название варианта")
+        siblings=supabase.table("products").select("variant_name").eq("parent_product_id",parent["id"]).eq("organization_id",actor.organization_id).eq("active",True).execute().data
+        if any(str(x.get("variant_name") or "").strip().casefold()==variant.casefold() for x in siblings):
+            raise HTTPException(400,"Такой вариант уже существует")
+        values.update(name=parent["name"]+" — "+variant,variant_name=variant,product_type=parent["product_type"],category_id=parent.get("category_id"))
+    elif body.variant_name:
+        raise HTTPException(400,"Выберите основной товар")
     try:
-        return supabase.table("products").insert(body.model_dump(exclude_none=True)).execute().data[0]
+        return supabase.table("products").insert(values).execute().data[0]
     except Exception as exc:
         raise HTTPException(400,"Не удалось создать товар") from exc
 
