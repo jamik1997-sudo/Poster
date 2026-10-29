@@ -127,7 +127,7 @@ export default function Platform(){
     <small>Минимум 10 символов. Старый пароль станет недействительным для входа.</small>
     <button type="submit" disabled={savingPassword}>{savingPassword?"Сохранение…":"Сохранить новый пароль"}</button>
     <button type="button" onClick={()=>{setPasswordUser("");setNewPassword("")}}>Отмена</button>
-   </form>
+   </form>}
    <button onClick={async()=>{const name=prompt("Название фирмы",selected.name);if(name===null||!name.trim()||name.trim()===selected.name)return;if(await change(selected.id,"name",name.trim())){setSelected({...selected,name:name.trim()});setMessage("Название фирмы сохранено")}}}>Изменить название</button>
    <button onClick={()=>grantTrial(selected)}>Выдать пробные 14 дней</button>
    <button onClick={()=>exportStock(selected)}>Скачать остатки Excel</button>
