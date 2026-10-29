@@ -3,6 +3,7 @@ import{Suspense,useEffect,useMemo,useState}from"react";
 import{useSearchParams}from"next/navigation";
 import{Sidebar}from"@/components/Sidebar";
 import{api,apiBlob,getContext}from"@/lib/api";
+import PosterReport from "@/components/PosterReport";
 import SalesStatistics from "@/components/SalesStatistics";
 import StatisticsImport from "@/components/StatisticsImport";
 type ProductRow={name:string;quantity:number;revenue:number};
@@ -24,6 +25,7 @@ function ReportsPage(){
  async function exportExcel(){const start=from+"T00:00:00Z",end=to+"T23:59:59Z";try{const{blob,filename}=await apiBlob(`/api/reports/export?view=${encodeURIComponent(view)}&date_from=${encodeURIComponent(start)}&date_to=${encodeURIComponent(end)}`,org);const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=filename;a.click();URL.revokeObjectURL(url)}catch(e){alert(e instanceof Error?e.message:"Ошибка экспорта")}}
  const productTable=<article className="posterPanel tablePanel"><table><thead><tr><th>Товар</th><th>Продано</th><th>Доля</th><th>Выручка</th></tr></thead><tbody>{products.map(x=><tr key={x.name}><td><b>{x.name}</b></td><td>{x.quantity}</td><td>{data?.revenue?(x.revenue/data.revenue*100).toFixed(1):0}%</td><td>{money(x.revenue)}</td></tr>)}</tbody></table></article>;
  if(view==="sales")return <SalesStatistics/>;
+ if(["products","categories","workshops","employees","receipts","payments"].includes(view))return <PosterReport key={view} section={view}/>;
  return <main className="shell"><Sidebar/><section className="content posterContent"><header className="posterHeader"><div><h1>{titles[view]||"Статистика"}</h1><p>{loading?"Загрузка…":`Данные за ${from} — ${to}`}</p></div><div className="headerActions"><button className="ghostButton" onClick={exportExcel}>Экспорт Excel</button></div></header><div className="toolbar"><input type="date" value={from} onChange={e=>setFrom(e.target.value)}/><span>—</span><input type="date" value={to} onChange={e=>setTo(e.target.value)}/><button className="filterButton" onClick={()=>load()}>Обновить</button><span className="toolbarSpacer"/><button className="primary" onClick={()=>setShowImport(true)}>Импорт Excel</button></div>
  {["sales","payments","receipts","products","categories","workshops","employees"].includes(view)&&org&&showImport&&<div id="poster-statistics-import"><StatisticsImport key={view} section={view} org={org} onClose={()=>setShowImport(false)}/></div>}
  {["sales","pnl","cashflow"].includes(view)&&<><section className="stats"><article><span>Выручка</span><b>{money(data?.revenue||0)}</b></article><article><span>Валовая прибыль</span><b>{money(data?.gross_profit||0)}</b></article><article><span>Чеки</span><b>{data?.checks||0}</b></article><article><span>Средний чек</span><b>{money(data?.avg_check||0)}</b></article></section><div className="reportGrid">{productTable}<article className="panel"><div className="panelTitle"><b>Оплаты</b><span>{data?.refunds||0} возвратов</span></div>{data?.payments.map(x=><div className="metricLine" key={x.method}><span>{paymentNames[x.method]||x.method}</span><b>{money(x.amount)}</b></div>)}</article></div></>}
