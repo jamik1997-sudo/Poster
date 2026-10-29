@@ -1,0 +1,21 @@
+"use client";
+import {useEffect,useState} from "react";
+import {Sidebar} from "@/components/Sidebar";
+import StatisticsImport from "@/components/StatisticsImport";
+import {api,apiBlob,getContext} from "@/lib/api";
+type Report={headers:string[];rows:(string|number|null)[][];row_count:number;file_name?:string;created_at?:string};
+const titles:Record<string,string>={products:"Товары",categories:"Категории",workshops:"Цехи",employees:"Сотрудники",receipts:"Чеки",payments:"Оплаты"};
+export default function PosterReport({section}:{section:string}){
+ const[org,setOrg]=useState(""),[data,setData]=useState<Report|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[search,setSearch]=useState(""),[offset,setOffset]=useState(0),[showImport,setShowImport]=useState(false),[from,setFrom]=useState(""),[to,setTo]=useState("");
+ const dated=["payments","receipts"].includes(section);
+ function query(page:number){return "?offset="+page+"&search="+encodeURIComponent(search)+(from?"&date_from="+from:"")+(to?"&date_to="+to:"")}
+ async function load(o=org,page=0){if(!o)return;setBusy(true);setError("");try{setData(await api<Report>("/api/statistics/import/"+section+query(page),o));setOffset(page)}catch(e){setError(e instanceof Error?e.message:"Не удалось загрузить отчёт")}finally{setBusy(false)}}
+ useEffect(()=>{setData(null);setSearch("");setOffset(0);getContext().then(c=>{setOrg(c.organization_id);load(c.organization_id,0)}).catch(()=>setError("Не удалось определить фирму"))},[section]);
+ async function download(){try{const r=await apiBlob("/api/statistics/export/"+section+query(0),org);const url=URL.createObjectURL(r.blob);const a=document.createElement("a");a.href=url;a.download=r.filename;a.click();URL.revokeObjectURL(url)}catch(e){setError(e instanceof Error?e.message:"Ошибка экспорта")}}
+ return <main className="shell"><Sidebar/><section className="content posterContent"><header className="posterHeader"><div><h1>{titles[section]||section}</h1><p>Статистика · {data?.file_name||"Данные Poster"}</p></div><div className="headerActions"><button disabled={!org} onClick={()=>setShowImport(true)}>Импорт Excel</button><button disabled={!data?.row_count} onClick={download}>Экспорт Excel</button><button onClick={()=>window.print()}>Печать</button></div></header>
+ <form className="toolbar" onSubmit={e=>{e.preventDefault();load(org,0)}}><input aria-label="Поиск по отчёту" placeholder="Поиск по отчёту" value={search} onChange={e=>setSearch(e.target.value)}/>{dated&&<><input aria-label="Дата с" type="date" value={from} onChange={e=>setFrom(e.target.value)}/><span>—</span><input aria-label="Дата по" type="date" min={from} value={to} onChange={e=>setTo(e.target.value)}/></>}<button type="submit" disabled={busy}>Применить</button><button type="button" disabled={busy} onClick={()=>load(org,0)}>Обновить</button></form>
+ {error&&<p className="loginError" role="alert">{error}</p>}{busy&&<p>Загрузка…</p>}
+ {data&&data.headers.length>0?<article className="posterPanel tablePanel" style={{overflowX:"auto"}}><table><thead><tr>{data.headers.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{data.rows.map((row,i)=><tr key={i}>{row.map((v,j)=><td key={j}>{v==null?"—":typeof v==="number"?v.toLocaleString("ru-RU",{maximumFractionDigits:2}):v}</td>)}</tr>)}{!data.rows.length&&<tr><td colSpan={data.headers.length}>По заданным фильтрам ничего не найдено.</td></tr>}</tbody></table><div className="toolbar" style={{padding:16}}><span>Найдено: {data.row_count.toLocaleString("ru-RU")}</span><span className="toolbarSpacer"/><button disabled={busy||offset===0} onClick={()=>load(org,Math.max(0,offset-100))}>Назад</button><span>{data.row_count?offset+1:0}–{Math.min(offset+100,data.row_count)}</span><button disabled={busy||offset+100>=data.row_count} onClick={()=>load(org,offset+100)}>Далее</button></div></article>:!busy&&<article className="emptyState"><h3>Пока нет данных</h3><p>Загрузите Excel раздела «{titles[section]}» из Poster.</p><button className="primary" onClick={()=>setShowImport(true)}>Импорт Excel</button></article>}
+ {showImport&&org&&<StatisticsImport section={section} org={org} onClose={()=>setShowImport(false)} onImported={()=>load(org,0)}/>}
+ </section></main>
+}
