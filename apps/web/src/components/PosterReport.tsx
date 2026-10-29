@@ -4,10 +4,10 @@ import {Sidebar} from "@/components/Sidebar";
 import StatisticsImport from "@/components/StatisticsImport";
 import {api,apiBlob,getContext} from "@/lib/api";
 type Report={headers:string[];rows:(string|number|null)[][];row_count:number;file_name?:string;created_at?:string};
-const titles:Record<string,string>={products:"Товары",categories:"Категории",workshops:"Цехи",employees:"Сотрудники",receipts:"Чеки",payments:"Оплаты"};
+const titles:Record<string,string>={finance_accounts:"Счета",finance_transactions:"Транзакции",finance_cashflow:"Cash Flow",products:"Товары",categories:"Категории",workshops:"Цехи",employees:"Сотрудники",receipts:"Чеки",payments:"Оплаты"};
 export default function PosterReport({section}:{section:string}){
  const[org,setOrg]=useState(""),[data,setData]=useState<Report|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[search,setSearch]=useState(""),[offset,setOffset]=useState(0),[showImport,setShowImport]=useState(false),[from,setFrom]=useState(""),[to,setTo]=useState("");
- const dated=["payments","receipts"].includes(section);
+ const dated=["payments","receipts","finance_transactions"].includes(section);
  function query(page:number){return "?offset="+page+"&search="+encodeURIComponent(search)+(from?"&date_from="+from:"")+(to?"&date_to="+to:"")}
  async function load(o=org,page=0){if(!o)return;setBusy(true);setError("");try{setData(await api<Report>("/api/statistics/import/"+section+query(page),o));setOffset(page)}catch(e){setError(e instanceof Error?e.message:"Не удалось загрузить отчёт")}finally{setBusy(false)}}
  useEffect(()=>{setData(null);setSearch("");setOffset(0);getContext().then(c=>{setOrg(c.organization_id);load(c.organization_id,0)}).catch(()=>setError("Не удалось определить фирму"))},[section]);
