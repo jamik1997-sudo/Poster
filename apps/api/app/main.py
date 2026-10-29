@@ -2128,3 +2128,62 @@ def finance_category_update(category_id:str,body:FinanceCategoryUpdate,actor:Act
     result=supabase.table("finance_categories").update(values).eq("id",category_id).eq("organization_id",actor.organization_id).execute().data
     if not result: raise HTTPException(404,"Категория не найдена")
     return result[0]
+
+async def _parse_poster_menu(section,file):
+    import re
+    if section not in ("products","ingredients","dishes","semi_finished","ingredient_categories","workshops"): raise HTTPException(400,"Неверный раздел меню")
+    headers,rows=await _read_excel_upload(file)
+    required={"products":["название","цена","тип"],"ingredients":["название","ед. измерения","% потерь при очистке"],"dishes":["название","состав","брутто","цена"],"semi_finished":["название","состав","брутто","выход"],"ingredient_categories":["категория","кол-во ингредиентов"],"workshops":["название","печатать бегунки"]}[section]
+    if not all(h in headers for h in required): raise HTTPException(400,"Файл другого раздела. Нужны столбцы: "+", ".join(required))
+    def cell(row,*keys):
+        for key in keys:
+            if key in headers:return _cell(row,headers.index(key))
+        return None
+    def amount(value):
+        value=str(value or "0").replace("\u00a0","").replace(" ","").replace(",",".")
+        found=re.match(r"^-?\d+(?:\.\d+)?",value)
+        return float(found.group()) if found else 0
+    def unit(value):
+        text=str(value or "").lower()
+        for key,val in [("шт","pcs"),("кг","kg"),("мл","ml"),("кг","kg"),("г","g"),("л","l")]:
+            if key in text:return val
+        return "pcs"
+    result={}
+    for number,row in enumerate(rows,2):
+        name=str(cell(row,"категория" if section=="ingredient_categories" else "название") or "").strip()
+        if not name:continue
+        if section in ("ingredient_categories","workshops"):
+            result[name]={"name":name,"print_tickets":str(cell(row,"печатать бегунки") or "").strip().lower()=="да"}
+            continue
+        kind={"products":"product","ingredients":"ingredient","dishes":"dish","semi_finished":"semi_finished"}[section]
+        mod=str(cell(row,"posterid modificator_id (не менять!)") or "").strip()
+        if mod: name=name+" / "+mod
+        key=str(cell(row,"posterid product_id (не менять!)") or name)+":"+mod
+        entry=result.setdefault(key,{"name":name,"product_type":kind,"category":str(cell(row,"категория") or "").strip(),"price":round(amount(cell(row,"цена"))),"cost":round(amount(cell(row,"себестоимость без ндс","себестоимость"))),"unit":unit(cell(row,"ед. измерения")),"ingredients":[],"source":{}})
+        if entry["price"]<0 or entry["cost"]<0:raise HTTPException(400,f"Строка {number}: отрицательная цена")
+        entry["source"]={headers[i]:str(v) if v is not None else None for i,v in enumerate(row) if i<len(headers) and headers[i]}
+        ingredient=str(cell(row,"состав") or "").strip()
+        if ingredient:
+            gross=cell(row,"брутто")
+            quantity=amount(gross)
+            if quantity<=0:raise HTTPException(400,f"Строка {number}: неверное количество ингредиента")
+            existing=next((i for i in entry["ingredients"] if i["name"]==ingredient and i["unit"]==unit(gross)),None)
+            if existing:existing["quantity"]+=quantity
+            else:entry["ingredients"].append({"name":ingredient,"quantity":quantity,"unit":unit(gross)})
+    if not result:raise HTTPException(400,"Нет данных для импорта")
+    if len(result)>5000:raise HTTPException(413,"Максимум 5000 позиций")
+    return list(result.values())
+
+@app.post("/api/menu/import/{section}/preview")
+async def menu_import_preview(section:str,file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    rows=await _parse_poster_menu(section,file)
+    return {"headers":["Название","Тип","Категория","Цена","Себестоимость","Строк состава"],"rows":[[r["name"],r.get("product_type",section),r.get("category",""),r.get("price",0),r.get("cost",0),len(r.get("ingredients",[]))] for r in rows[:20]],"row_count":len(rows),"file_name":file.filename}
+
+@app.post("/api/menu/import/{section}")
+async def menu_import_commit(section:str,file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    rows=await _parse_poster_menu(section,file)
+    try:count=supabase.rpc("import_poster_menu",{"p_org":actor.organization_id,"p_section":section,"p_rows":rows}).execute().data
+    except Exception as exc:raise HTTPException(400,"Импорт отменён. Проверьте наличие ингредиентов, уникальность названий и единицы измерения.") from exc
+    return {"imported":count}
