@@ -231,7 +231,7 @@ def restore_backup(file:UploadFile=File(...),actor:Actor=Depends(require_actor))
 
 @app.get("/api/products")
 def products(actor:Actor=Depends(require_actor)):
-    return supabase.table("products").select("id,name,price,cost,barcode,unit,active,category_id,product_type").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
+    return supabase.table("products").select("id,name,price,cost,barcode,unit,active,category_id,product_type,parent_product_id,variant_name").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
 
 class ProductIn(BaseModel):
     organization_id:str
