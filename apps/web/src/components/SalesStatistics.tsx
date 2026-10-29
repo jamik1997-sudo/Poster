@@ -2,7 +2,7 @@
 import {useEffect,useMemo,useState} from "react";
 import {Sidebar} from "@/components/Sidebar";
 import StatisticsImport from "@/components/StatisticsImport";
-import {api,getContext} from "@/lib/api";
+import {api,apiBlob,getContext} from "@/lib/api";
 type Row=(string|number|null)[];
 const fmt=(n:number)=>n.toLocaleString("ru-RU",{maximumFractionDigits:2});
 const num=(v:unknown)=>Number(String(v??0).replace(/[^\d.,-]/g,"").replace(",","."))||0;
@@ -21,9 +21,10 @@ export default function SalesStatistics(){
  const grouped=useMemo(()=>{const m=new Map<string,number[]>();daily.forEach(r=>{let key=r.day;if(group==="month")key=key.slice(0,7);if(group==="week"){const d=new Date(key+"T12:00:00Z");d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));key=date(d)}const v=m.get(key)||[0,0,0,0];m.set(key,v.map((x,i)=>x+r.values[i]))});return Array.from(m,([day,v])=>({day,values:[...v,v[2]?v[0]/v[2]:0]}))},[daily,group]);
  const selected=metric-1;const max=Math.max(1,...grouped.map(r=>r.values[selected]));const points=grouped.map((r,i)=>((i/(Math.max(1,grouped.length-1)))*960+20)+","+(210-r.values[selected]/max*180)).join(" ");
  const week=Array.from({length:7},(_,i)=>({name:["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][i],amount:daily.filter(r=>(new Date(r.day+"T12:00:00Z").getUTCDay()+6)%7===i).reduce((n,r)=>n+r.values[0],0)}));
+ async function exportExcel(){try{const r=await apiBlob("/api/statistics/export/sales?date_from="+from+"&date_to="+to,org);const url=URL.createObjectURL(r.blob);const a=document.createElement("a");a.href=url;a.download=r.filename;a.click();URL.revokeObjectURL(url)}catch(e){setError(e instanceof Error?e.message:"Ошибка экспорта")}}
  function period(days:number){setTo(date(new Date()));setFrom(date(new Date(Date.now()-(days-1)*86400000)))}
  return <main className="shell"><Sidebar/><section className="content posterContent">
- <header className="posterHeader"><div><h1>Статистика продаж</h1><p>Исторические данные Poster · выбранная фирма</p></div><div className="headerActions"><button onClick={()=>setShowImport(!showImport)}>Импорт Excel</button><button onClick={()=>window.print()}>Печать</button></div></header>
+ <header className="posterHeader"><div><h1>Статистика продаж</h1><p>Исторические данные Poster · выбранная фирма</p></div><div className="headerActions"><button onClick={()=>setShowImport(!showImport)}>Импорт Excel</button><button onClick={exportExcel}>Экспорт Excel</button><button onClick={()=>window.print()}>Печать</button></div></header>
  <div className="toolbar" style={{flexWrap:"wrap"}}><input aria-label="Начало периода" type="date" value={from} onChange={e=>setFrom(e.target.value)}/><span>—</span><input aria-label="Конец периода" type="date" min={from} value={to} onChange={e=>setTo(e.target.value)}/><button onClick={()=>period(1)}>Сегодня</button><button onClick={()=>period(7)}>7 дней</button><button onClick={()=>period(30)}>30 дней</button><button disabled={loading} onClick={()=>load(org)}>Обновить</button></div>
  {error&&<p role="alert" className="loginError">{error}</p>}
  {showImport&&org&&<StatisticsImport section="sales" org={org} onClose={()=>setShowImport(false)} onImported={()=>load(org)}/>}
