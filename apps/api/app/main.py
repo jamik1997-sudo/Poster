@@ -1998,3 +1998,74 @@ def platform_user_password(organization_id:str,target_user_id:str,body:PlatformP
     except Exception as exc:
         raise HTTPException(400,"Не удалось изменить пароль") from exc
     return {"ok":True}
+
+# Poster statistics snapshots are historical reports, never live sales/stock.
+POSTER_STAT_HEADERS={
+ "sales":["Дата","Выручка","Прибыль","Чеки","Посетители","Средний чек"],
+ "payments":["Дата","Количество чеков","Наличными","Карточкой","Всего"],
+ "receipts":["#","Риск","Официант","Открыт","Закрыт","Оплачено","Скидка в чеке","Прибыль","Статус"],
+ "products":["Товар","Модификатор","Кол-во","Валовый оборот","Скидка","Выручка","Прибыль"],
+ "categories":["Категории","Кол-во","Себестоимость","Выручка","Сумма налога","Прибыль","Food cost"],
+ "workshops":["Цех","Поштучные товары и тех. карты","Весовые","Выручка","Себестоимость","Прибыль"],
+ "employees":["Официант","Выручка","Прибыль","Чеки","Средний чек","Среднее время"]
+}
+
+async def _poster_stat_file(section,file):
+    import hashlib,io,datetime
+    from openpyxl import load_workbook
+    if section not in POSTER_STAT_HEADERS: raise HTTPException(400,"Неизвестный раздел статистики")
+    raw=await file.read(20*1024*1024+1)
+    if len(raw)>20*1024*1024: raise HTTPException(413,"Максимальный размер 20 МБ")
+    if not (file.filename or "").lower().endswith(".xlsx"): raise HTTPException(400,"Загрузите XLSX из Poster")
+    try:
+        book=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
+    except Exception as exc: raise HTTPException(400,"Не удалось прочитать XLSX") from exc
+    try:
+        sheet=book.worksheets[0]
+        if sheet.max_row>100005 or sheet.max_column>50: raise HTTPException(413,"Максимум 100000 строк и 50 столбцов")
+        expected=POSTER_STAT_HEADERS[section]; indexes=None; result=[]
+        for number,row in enumerate(sheet.iter_rows(values_only=True),1):
+            if indexes is None:
+                labels=[str(v).strip() if v is not None else "" for v in row]
+                if all(h in labels for h in expected): indexes=[labels.index(h) for h in expected]
+                elif number>=10: raise HTTPException(400,"Файл не соответствует разделу. Нужны столбцы: "+", ".join(expected))
+                continue
+            values=[]
+            for index in indexes:
+                value=row[index] if index<len(row) else None
+                if isinstance(value,(datetime.datetime,datetime.date)): value=value.isoformat(sep=" ") if isinstance(value,datetime.datetime) else value.isoformat()
+                elif value is not None and not isinstance(value,(str,int,float,bool)): value=str(value)
+                values.append(value)
+            if not any(v is not None and str(v).strip() for v in values): continue
+            result.append(values)
+            if len(result)>100000: raise HTTPException(413,"Максимум 100000 строк")
+        if indexes is None or not result: raise HTTPException(400,"Нет строк данных или неверные заголовки")
+        return {"headers":expected,"rows":result,"row_count":len(result),"file_hash":hashlib.sha256(raw).hexdigest(),"file_name":file.filename}
+    finally: book.close()
+
+@app.post("/api/statistics/import/{section}/preview")
+async def poster_statistics_preview(section:str,file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    parsed=await _poster_stat_file(section,file)
+    duplicate=bool(supabase.table("poster_statistics_imports").select("id").eq("organization_id",actor.organization_id).eq("section",section).eq("file_hash",parsed["file_hash"]).limit(1).execute().data)
+    return {**parsed,"rows":parsed["rows"][:20],"duplicate":duplicate}
+
+@app.post("/api/statistics/import/{section}")
+async def poster_statistics_commit(section:str,file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    parsed=await _poster_stat_file(section,file)
+    existing=supabase.table("poster_statistics_imports").select("id").eq("organization_id",actor.organization_id).eq("section",section).eq("file_hash",parsed["file_hash"]).limit(1).execute().data
+    if existing: raise HTTPException(409,"Этот файл уже импортирован в данный раздел")
+    try:
+        result=supabase.table("poster_statistics_imports").insert({**parsed,"section":section,"organization_id":actor.organization_id,"created_by":actor.user_id}).execute().data
+    except Exception as exc: raise HTTPException(400,"Не удалось сохранить отчёт. Возможно, файл уже загружен.") from exc
+    return {"id":result[0]["id"],"imported":parsed["row_count"]}
+
+@app.get("/api/statistics/import/{section}")
+def poster_statistics_read(section:str,offset:int=0,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if section not in POSTER_STAT_HEADERS or offset<0: raise HTTPException(400,"Неверный раздел или страница")
+    rows=supabase.table("poster_statistics_imports").select("*").eq("organization_id",actor.organization_id).eq("section",section).order("created_at",desc=True).limit(1).execute().data
+    if not rows:return {"headers":[],"rows":[],"row_count":0}
+    report=rows[0]
+    return {key:value for key,value in report.items() if key not in ("rows","organization_id","created_by","file_hash")} | {"rows":report["rows"][offset:offset+100]}
