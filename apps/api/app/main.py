@@ -2187,3 +2187,7 @@ async def menu_import_commit(section:str,file:UploadFile=File(...),actor:Actor=D
     try:count=supabase.rpc("import_poster_menu",{"p_org":actor.organization_id,"p_section":section,"p_rows":rows}).execute().data
     except Exception as exc:raise HTTPException(400,"Импорт отменён. Проверьте наличие ингредиентов, уникальность названий и единицы измерения.") from exc
     return {"imported":count}
+
+@app.get("/api/menu/workshops")
+def menu_workshops(actor:Actor=Depends(require_actor)):
+    return supabase.table("workshops").select("id,name,print_tickets").eq("organization_id",actor.organization_id).order("name").execute().data
