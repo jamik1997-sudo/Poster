@@ -6,6 +6,11 @@ const api=process.env.NEXT_PUBLIC_API_URL||"http://localhost:8000";
 type Org={id:string;name:string;business_type:string;plan_code:string;subscription_status:string;trial_ends_at?:string;subscription_started_at?:string;subscription_ends_at?:string;suspended_at?:string;locations:number;users:number;created_at:string};
 
 export default function Platform(){
+ const[users,setUsers]=useState<{user_id:string;email:string;role:string;active:boolean}[]>([]);
+ const[userLoading,setUserLoading]=useState(false);
+ const[passwordUser,setPasswordUser]=useState("");
+ const[newPassword,setNewPassword]=useState("");
+ const[savingPassword,setSavingPassword]=useState(false);
  const[search,setSearch]=useState("");
  const[status,setStatus]=useState("");
  const[selected,setSelected]=useState<Org|null>(null);
@@ -17,6 +22,16 @@ export default function Platform(){
  const[importing,setImporting]=useState("");
  const[exporting,setExporting]=useState("");
 
+ async function openFirm(org:Org){
+  setSelected(org);setUsers([]);setPasswordUser("");setNewPassword("");setUserLoading(true);setError("");
+  try{const t=await token();const r=await fetch(api+"/api/platform/organizations/"+org.id+"/users",{headers:{Authorization:"Bearer "+t}});if(!r.ok)throw new Error("Не удалось загрузить пользователей");setUsers(await r.json())}catch(e){setError(e instanceof Error?e.message:"Ошибка загрузки")}finally{setUserLoading(false)}
+ }
+ async function savePassword(){
+  if(!selected||!passwordUser)return;
+  if(newPassword.length<10){setError("Минимум 10 символов");return}
+  setSavingPassword(true);setError("");
+  try{const t=await token();const r=await fetch(api+"/api/platform/organizations/"+selected.id+"/users/"+passwordUser+"/password",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+t},body:JSON.stringify({password:newPassword})});const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.detail||"Не удалось изменить пароль");setMessage("Пароль пользователя изменён");setPasswordUser("");setNewPassword("")}catch(e){setError(e instanceof Error?e.message:"Ошибка")}finally{setSavingPassword(false)}
+ }
  async function token(){const{data}=await supabase.auth.getSession();return data.session?.access_token}
  async function load(){
   setLoading(true);setError("");
@@ -105,13 +120,21 @@ export default function Platform(){
    <header><div><h2>{selected.name}</h2><p>Создана: {new Date(selected.created_at).toLocaleDateString("ru-RU")}</p></div><button onClick={()=>setSelected(null)}>Закрыть</button></header>
    <p>Точек: {selected.locations} · Пользователей: {selected.users} · Статус: {selected.subscription_status}</p>
    <p>Идентификатор: {selected.id}</p>
+   <h3>Пользователи фирмы</h3>
+   {userLoading?<p>Загрузка пользователей…</p>:users.map(u=><div key={u.user_id} style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",padding:"12px 0",borderBottom:"1px solid #eee"}}><b>{u.email}</b><span>{u.role} · {u.active?"Активен":"Отключён"}</span><button onClick={()=>{setPasswordUser(u.user_id);setNewPassword("");setError("")}}>Изменить пароль</button></div>)}
+   {passwordUser&&<form onSubmit={e=>{e.preventDefault();savePassword()}} style={{padding:"20px 0"}}>
+    <label>Новый пароль для {users.find(u=>u.user_id===passwordUser)?.email}<input type="password" autoComplete="new-password" minLength={10} maxLength={128} required value={newPassword} onChange={e=>setNewPassword(e.target.value)}/></label>
+    <small>Минимум 10 символов. Старый пароль станет недействительным для входа.</small>
+    <button type="submit" disabled={savingPassword}>{savingPassword?"Сохранение…":"Сохранить новый пароль"}</button>
+    <button type="button" onClick={()=>{setPasswordUser("");setNewPassword("")}}>Отмена</button>
+   </form>
    <button onClick={async()=>{const name=prompt("Название фирмы",selected.name);if(name===null||!name.trim()||name.trim()===selected.name)return;if(await change(selected.id,"name",name.trim())){setSelected({...selected,name:name.trim()});setMessage("Название фирмы сохранено")}}}>Изменить название</button>
    <button onClick={()=>grantTrial(selected)}>Выдать пробные 14 дней</button>
    <button onClick={()=>exportStock(selected)}>Скачать остатки Excel</button>
   </section>}
   <div className="panel" style={{overflowX:"auto"}}>{loading?<p>Загрузка...</p>:<table><thead><tr><th>Компания</th><th>Тип</th><th>Тариф</th><th>Статус</th><th>Срок подписки</th><th>Продлить</th><th>Точки</th><th>Пользователи</th><th>Создана</th><th>Excel</th><th>Остатки</th></tr></thead><tbody>
    {rows.filter(x=>x.name.toLowerCase().includes(search.trim().toLowerCase())&&(!status||x.subscription_status===status)).map(x=><tr key={x.id}>
-    <td><button type="button" onClick={()=>setSelected(x)} style={{fontWeight:700}}>{x.name}</button><small className="cellHint">Открыть карточку</small></td>
+    <td><button type="button" onClick={()=>openFirm(x)} style={{fontWeight:700}}>{x.name}</button><small className="cellHint">Открыть карточку</small></td>
     <td><select value={x.business_type} onChange={e=>change(x.id,"business_type",e.target.value)}><option value="retail">Магазин</option><option value="cafe">Кафе/ресторан</option><option value="services">Услуги</option><option value="hybrid">Гибрид</option></select></td>
     <td><select value={x.plan_code} onChange={e=>change(x.id,"plan_code",e.target.value)}><option value="month_1">1 месяц</option><option value="month_6">6 месяцев</option><option value="year_1">1 год</option><option value="lifetime">Безлимит</option></select></td>
     <td><select value={x.subscription_status} onChange={e=>change(x.id,"subscription_status",e.target.value)}><option value="trial">Trial</option><option value="active">Активен</option><option value="past_due">Просрочен</option><option value="suspended">Приостановлен</option><option value="cancelled">Отменён</option></select></td><td><b>{x.subscription_status==="trial"&&x.trial_ends_at?new Date(x.trial_ends_at).toLocaleDateString("ru-RU"):x.plan_code==="lifetime"?"Без ограничения":x.subscription_ends_at?new Date(x.subscription_ends_at).toLocaleDateString("ru-RU"):"Не задан"}</b>{x.subscription_started_at&&<small className="cellHint">с {new Date(x.subscription_started_at).toLocaleDateString("ru-RU")}</small>}</td><td><div className="subscriptionActions"><button type="button" className="trialAction" onClick={()=>grantTrial(x)}>Пробные 14 дней</button><button type="button" onClick={()=>renew(x,"month_1")}>+1 мес.</button><button type="button" onClick={()=>renew(x,"month_6")}>+6 мес.</button><button type="button" onClick={()=>renew(x,"year_1")}>+1 год</button><button type="button" onClick={()=>renew(x,"lifetime")}>∞</button></div></td>
