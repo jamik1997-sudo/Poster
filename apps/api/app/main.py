@@ -807,6 +807,10 @@ def report_summary(date_from:str,date_to:str,actor:Actor=Depends(require_actor))
     for payment in methods: payment_totals[payment["method"]]=payment_totals.get(payment["method"],0)+int(payment["amount"])
     summary["payments"]=[{"method":k,"amount":v} for k,v in payment_totals.items()]
     movements=supabase.table("cash_movements").select("movement_type,amount,category,created_at").eq("organization_id",actor.organization_id).gte("created_at",date_from).lt("created_at",date_to).execute().data
+    excluded={x["name"] for x in supabase.table("finance_categories").select("name").eq("organization_id",actor.organization_id).eq("include_in_pnl",False).execute().data}
+    pnl_movements=[x for x in movements if x.get("category") not in excluded]
+    summary["pnl_income"]=sum(int(x["amount"]) for x in pnl_movements if x["movement_type"]=="income")
+    summary["pnl_expense"]=sum(int(x["amount"]) for x in pnl_movements if x["movement_type"]=="expense")
     summary["cash_movements"]=movements
     summary["cash_income"]=sum(int(x["amount"]) for x in movements if x["movement_type"]=="income")
     summary["cash_expense"]=sum(int(x["amount"]) for x in movements if x["movement_type"]=="expense")
@@ -814,10 +818,14 @@ def report_summary(date_from:str,date_to:str,actor:Actor=Depends(require_actor))
 
 class FinanceCategoryIn(BaseModel):
     organization_id:str; name:str=Field(min_length=1,max_length=100); kind:str
+    show_on_pos:bool=True
+    include_in_pnl:bool=True
 @app.get("/api/finance/categories")
-def finance_categories(actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager")
-    return supabase.table("finance_categories").select("*").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
+def finance_categories(surface:str|None=None,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","seller")
+    query=supabase.table("finance_categories").select("*").eq("organization_id",actor.organization_id).eq("active",True)
+    if surface=="pos" or actor.role in ("cashier","seller"): query=query.eq("show_on_pos",True)
+    return query.order("name").execute().data
 @app.post("/api/finance/categories",status_code=201)
 def finance_category_create(body:FinanceCategoryIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin")
@@ -829,6 +837,9 @@ class CashMovementIn(BaseModel):
 def finance_movement_create(body:CashMovementIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id or body.movement_type not in ("income","expense"): raise HTTPException(400,"Неверная операция")
+    if body.category:
+        categories=supabase.table("finance_categories").select("id,kind,show_on_pos").eq("organization_id",actor.organization_id).eq("name",body.category).eq("active",True).execute().data
+        if not any(c["kind"]==body.movement_type and (actor.role not in ("cashier","seller") or c["show_on_pos"]) for c in categories): raise HTTPException(400,"Категория недоступна для этой операции")
     values=body.model_dump(); values["created_by"]=actor.user_id
     return supabase.table("cash_movements").insert(values).execute().data[0]
 
@@ -2095,6 +2106,8 @@ def poster_statistics_export(section:str,search:str="",date_from:str|None=None,d
     return _excel_response("Poster",result["headers"],result["rows"],"poster-"+section+".xlsx")
 
 class FinanceCategoryUpdate(BaseModel):
+    show_on_pos:bool|None=None
+    include_in_pnl:bool|None=None
     name:str|None=Field(default=None,min_length=1,max_length=100)
     kind:str|None=None
     active:bool|None=None
