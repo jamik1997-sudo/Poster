@@ -6,6 +6,9 @@ const api=process.env.NEXT_PUBLIC_API_URL||"http://localhost:8000";
 type Org={id:string;name:string;business_type:string;plan_code:string;subscription_status:string;trial_ends_at?:string;subscription_started_at?:string;subscription_ends_at?:string;suspended_at?:string;locations:number;users:number;created_at:string};
 
 export default function Platform(){
+ const[search,setSearch]=useState("");
+ const[status,setStatus]=useState("");
+ const[selected,setSelected]=useState<Org|null>(null);
  const[rows,setRows]=useState<Org[]>([]);
  const[error,setError]=useState("");
  const[message,setMessage]=useState("");
@@ -16,14 +19,17 @@ export default function Platform(){
 
  async function token(){const{data}=await supabase.auth.getSession();return data.session?.access_token}
  async function load(){
-  setLoading(true);
+  setLoading(true);setError("");
+  try{
   const t=await token();
   if(!t){location.href="/login";return}
   const r=await fetch(api+"/api/platform/organizations",{headers:{Authorization:"Bearer "+t}});
   if(!r.ok){setError(r.status===403?"Нет доступа администратора платформы":"Ошибка загрузки");setLoading(false);return}
-  setRows(await r.json());setLoading(false);
+  setRows(await r.json());
+  }catch{setError("Не удалось связаться с сервером. Повторите загрузку.")}
+  finally{setLoading(false)}
  }
- async function change(id:string,key:"business_type"|"plan_code"|"subscription_status",value:string){
+ async function change(id:string,key:"name"|"business_type"|"plan_code"|"subscription_status",value:string){
   const t=await token();
   const r=await fetch(api+"/api/platform/organizations/"+id,{method:"PATCH",headers:{"Content-Type":"application/json",Authorization:"Bearer "+t},body:JSON.stringify({[key]:value})});
   if(!r.ok){setError("Не удалось сохранить");return false}
@@ -86,12 +92,26 @@ export default function Platform(){
  useEffect(()=>{load()},[]);
 
  return <main className="content" style={{marginLeft:0,width:"100%"}}>
-  <header><div><h1>Platform Admin</h1><p>Клиенты, подписки и обслуживание Poster POS</p></div><button className="primary" onClick={()=>location.href="/dashboard"}>В мой бизнес</button></header>
+  <header><div><h1>Управление фирмами</h1><p>Клиенты, подписки и обслуживание Poster POS</p></div><button className="primary" onClick={()=>location.href="/dashboard"}>В мой бизнес</button></header>
   {error&&<div className="loginError">{error}</div>}
   {message&&<div className="toast">✓ {message}</div>}
-  <div className="panel">{loading?<p>Загрузка...</p>:<table><thead><tr><th>Компания</th><th>Тип</th><th>Тариф</th><th>Статус</th><th>Срок подписки</th><th>Продлить</th><th>Точки</th><th>Пользователи</th><th>Создана</th><th>Excel</th><th>Остатки</th></tr></thead><tbody>
-   {rows.map(x=><tr key={x.id}>
-    <td><b>{x.name}</b></td>
+  <div className="panel" style={{display:"flex",gap:16,flexWrap:"wrap",alignItems:"center",marginBottom:16}}>
+   <label>Поиск фирмы<input aria-label="Поиск фирмы" placeholder="Название компании" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+   <label>Статус<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">Все статусы</option><option value="trial">Пробный период</option><option value="active">Активна</option><option value="past_due">Просрочена</option><option value="suspended">Приостановлена</option><option value="cancelled">Отменена</option></select></label>
+   <button onClick={()=>load()} disabled={loading}>Обновить</button>
+   <span>Всего фирм: {rows.length} · Активных: {rows.filter(x=>x.subscription_status==="active").length} · Пробных: {rows.filter(x=>x.subscription_status==="trial").length}</span>
+  </div>
+  {selected&&<section className="panel" style={{marginBottom:16}} aria-label="Карточка фирмы">
+   <header><div><h2>{selected.name}</h2><p>Создана: {new Date(selected.created_at).toLocaleDateString("ru-RU")}</p></div><button onClick={()=>setSelected(null)}>Закрыть</button></header>
+   <p>Точек: {selected.locations} · Пользователей: {selected.users} · Статус: {selected.subscription_status}</p>
+   <p>Идентификатор: {selected.id}</p>
+   <button onClick={async()=>{const name=prompt("Название фирмы",selected.name);if(name===null||!name.trim()||name.trim()===selected.name)return;if(await change(selected.id,"name",name.trim())){setSelected({...selected,name:name.trim()});setMessage("Название фирмы сохранено")}}}>Изменить название</button>
+   <button onClick={()=>grantTrial(selected)}>Выдать пробные 14 дней</button>
+   <button onClick={()=>exportStock(selected)}>Скачать остатки Excel</button>
+  </section>}
+  <div className="panel" style={{overflowX:"auto"}}>{loading?<p>Загрузка...</p>:<table><thead><tr><th>Компания</th><th>Тип</th><th>Тариф</th><th>Статус</th><th>Срок подписки</th><th>Продлить</th><th>Точки</th><th>Пользователи</th><th>Создана</th><th>Excel</th><th>Остатки</th></tr></thead><tbody>
+   {rows.filter(x=>x.name.toLowerCase().includes(search.trim().toLowerCase())&&(!status||x.subscription_status===status)).map(x=><tr key={x.id}>
+    <td><button type="button" onClick={()=>setSelected(x)} style={{fontWeight:700}}>{x.name}</button><small className="cellHint">Открыть карточку</small></td>
     <td><select value={x.business_type} onChange={e=>change(x.id,"business_type",e.target.value)}><option value="retail">Магазин</option><option value="cafe">Кафе/ресторан</option><option value="services">Услуги</option><option value="hybrid">Гибрид</option></select></td>
     <td><select value={x.plan_code} onChange={e=>change(x.id,"plan_code",e.target.value)}><option value="month_1">1 месяц</option><option value="month_6">6 месяцев</option><option value="year_1">1 год</option><option value="lifetime">Безлимит</option></select></td>
     <td><select value={x.subscription_status} onChange={e=>change(x.id,"subscription_status",e.target.value)}><option value="trial">Trial</option><option value="active">Активен</option><option value="past_due">Просрочен</option><option value="suspended">Приостановлен</option><option value="cancelled">Отменён</option></select></td><td><b>{x.subscription_status==="trial"&&x.trial_ends_at?new Date(x.trial_ends_at).toLocaleDateString("ru-RU"):x.plan_code==="lifetime"?"Без ограничения":x.subscription_ends_at?new Date(x.subscription_ends_at).toLocaleDateString("ru-RU"):"Не задан"}</b>{x.subscription_started_at&&<small className="cellHint">с {new Date(x.subscription_started_at).toLocaleDateString("ru-RU")}</small>}</td><td><div className="subscriptionActions"><button type="button" className="trialAction" onClick={()=>grantTrial(x)}>Пробные 14 дней</button><button type="button" onClick={()=>renew(x,"month_1")}>+1 мес.</button><button type="button" onClick={()=>renew(x,"month_6")}>+6 мес.</button><button type="button" onClick={()=>renew(x,"year_1")}>+1 год</button><button type="button" onClick={()=>renew(x,"lifetime")}>∞</button></div></td>
@@ -103,6 +123,6 @@ export default function Platform(){
     </td>
     <td><button type="button" disabled={clearing===x.id} onClick={()=>clearStock(x)} style={{color:"#b91c1c",borderColor:"#fecaca"}}>{clearing===x.id?"Очистка...":"Очистить"}</button></td>
    </tr>)}
-  </tbody></table>}</div>
+  {!rows.some(x=>x.name.toLowerCase().includes(search.trim().toLowerCase())&&(!status||x.subscription_status===status))&&<tr><td colSpan={11}>Фирмы не найдены. Измените поиск или фильтр.</td></tr>}</tbody></table>}</div>
  </main>
 }
