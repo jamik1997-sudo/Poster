@@ -1,4 +1,5 @@
 "use client";
+import PosCashMovement from "@/components/PosCashMovement";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, getContext } from "@/lib/api";
@@ -253,7 +254,7 @@ export default function Pos() {
         </div>
       </section>
       <aside className="cart">
-        <div className="cartHead">
+        <div className="cartHead"><PosCashMovement/>
           <div>
             {receipt.show_logo && <b className="posLogo receiptLogo">P</b>}
             <h2>Новый заказ</h2>
