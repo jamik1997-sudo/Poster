@@ -32,6 +32,23 @@ export default function Platform(){
   setSavingPassword(true);setError("");
   try{const t=await token();const r=await fetch(api+"/api/platform/organizations/"+selected.id+"/users/"+passwordUser+"/password",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+t},body:JSON.stringify({password:newPassword})});const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.detail||"Не удалось изменить пароль");setMessage("Пароль пользователя изменён");setPasswordUser("");setNewPassword("")}catch(e){setError(e instanceof Error?e.message:"Ошибка")}finally{setSavingPassword(false)}
  }
+ async function clearAllData(org:Org){
+  setError("");setMessage("");
+  try{
+   const t=await token();const headers={"Content-Type":"application/json",Authorization:"Bearer "+t};
+   const preview=await fetch(api+"/api/platform/organizations/"+org.id+"/clear-data",{method:"POST",headers,body:JSON.stringify({dry_run:true})});
+   const info=await preview.json();if(!preview.ok)throw new Error(info.detail||"Не удалось проверить данные");
+   const total=Object.values(info.counts||{}).reduce<number>((a,n)=>a+Number(n),0);
+   const confirmation=prompt("Очистка всех рабочих данных фирмы «"+org.name+"». Будут удалены товары и варианты, рецептуры, остатки, продажи, заказы, финансы, клиенты, импортированные отчёты и история документов. Записей в основных таблицах: "+total+". Фирма, пользователи, роли, подписка, точки, склады и настройки сохранятся.\n\nДля подтверждения введите точное название фирмы:");
+   if(confirmation===null)return;
+   if(confirmation!==org.name){setError("Название не совпадает. Данные не изменены.");return}
+   if(!confirm("Безвозвратно очистить все рабочие данные «"+org.name+"»? Убедитесь, что резервная копия сохранена."))return;
+   setClearing(org.id);
+   const r=await fetch(api+"/api/platform/organizations/"+org.id+"/clear-data",{method:"POST",headers,body:JSON.stringify({dry_run:false,confirmation})});
+   const result=await r.json();if(!r.ok)throw new Error(result.detail||"Ошибка очистки");
+   setMessage("Все рабочие данные фирмы «"+org.name+"» очищены. Пользователи и подписка сохранены.");setSelected(null);await load();
+  }catch(e){setError(e instanceof Error?e.message:"Не удалось очистить данные")}finally{setClearing("")}
+ }
  async function token(){const{data}=await supabase.auth.getSession();return data.session?.access_token}
  async function load(){
   setLoading(true);setError("");
@@ -119,7 +136,7 @@ export default function Platform(){
   {selected&&<section className="panel" style={{marginBottom:16}} aria-label="Карточка фирмы">
    <header><div><h2>{selected.name}</h2><p>Создана: {new Date(selected.created_at).toLocaleDateString("ru-RU")}</p></div><button onClick={()=>setSelected(null)}>Закрыть</button></header>
    <p>Точек: {selected.locations} · Пользователей: {selected.users} · Статус: {selected.subscription_status}</p>
-   <p>Идентификатор: {selected.id}</p>
+   <p>Идентификатор: {selected.id}</p><div style={{border:"1px solid #fecaca",padding:16,marginBottom:20,borderRadius:8}}><b>Опасная зона</b><p>Очистка удаляет рабочие данные только этой фирмы. Пользователи, подписка и настройки сохраняются.</p><button disabled={!!clearing} style={{color:"#b91c1c"}} onClick={()=>clearAllData(selected)}>{clearing===selected.id?"Очистка…":"Очистить все данные фирмы"}</button></div>
    <h3>Пользователи фирмы</h3>
    {userLoading?<p>Загрузка пользователей…</p>:users.map(u=><div key={u.user_id} style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",padding:"12px 0",borderBottom:"1px solid #eee"}}><b>{u.email}</b><span>{u.role} · {u.active?"Активен":"Отключён"}</span><button onClick={()=>{setPasswordUser(u.user_id);setNewPassword("");setError("")}}>Изменить пароль</button></div>)}
    {passwordUser&&<form onSubmit={e=>{e.preventDefault();savePassword()}} style={{padding:"20px 0"}}>
