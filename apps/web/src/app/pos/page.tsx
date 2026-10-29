@@ -9,6 +9,7 @@ type Product = {
   name: string;
   price: number;
   barcode?: string | null;
+  parent_product_id?: string | null;
 };
 type Customer = { id: string; name: string; phone?: string | null };
 type Certificate = {
@@ -95,9 +96,9 @@ export default function Pos() {
       .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setSetup(cached.setup);setReceipt(cached.receipt);setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
   }, [router]);
   const list = products.filter(
-    (p) =>
+    (p) => !products.some(v=>v.parent_product_id===p.id) && (
       p.name.toLowerCase().includes(q.toLowerCase()) ||
-      (p.barcode || "").includes(q),
+      (p.barcode || "").includes(q)),
   );
   const subtotal = useMemo(
     () => products.reduce((s, p) => s + (cart[p.id] || 0) * p.price, 0),
