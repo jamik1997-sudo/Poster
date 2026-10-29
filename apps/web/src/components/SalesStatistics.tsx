@@ -26,7 +26,7 @@ export default function SalesStatistics(){
  <header className="posterHeader"><div><h1>Статистика продаж</h1><p>Исторические данные Poster · выбранная фирма</p></div><div className="headerActions"><button onClick={()=>setShowImport(!showImport)}>Импорт Excel</button><button onClick={()=>window.print()}>Печать</button></div></header>
  <div className="toolbar" style={{flexWrap:"wrap"}}><input aria-label="Начало периода" type="date" value={from} onChange={e=>setFrom(e.target.value)}/><span>—</span><input aria-label="Конец периода" type="date" min={from} value={to} onChange={e=>setTo(e.target.value)}/><button onClick={()=>period(1)}>Сегодня</button><button onClick={()=>period(7)}>7 дней</button><button onClick={()=>period(30)}>30 дней</button><button disabled={loading} onClick={()=>load(org)}>Обновить</button></div>
  {error&&<p role="alert" className="loginError">{error}</p>}
- {showImport&&org&&<StatisticsImport section="sales" org={org}/>}
+ {showImport&&org&&<StatisticsImport section="sales" org={org} onClose={()=>setShowImport(false)} onImported={()=>load(org)}/>}
  {loading?<p>Загрузка статистики…</p>:<>
  <h3>За выбранный период</h3>
  <section className="stats" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))"}}>{labels.map((label,i)=><article key={label} style={{cursor:"pointer",borderBottom:metric===i+1?"3px solid #4a9a6a":undefined}} onClick={()=>setMetric(i+1)}><span>{label}</span><b style={{fontSize:24}}>{fmt(total[i])}{[0,1,4].includes(i)?" СУМ":""}</b></article>)}</section>
