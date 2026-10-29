@@ -2093,3 +2093,25 @@ def poster_statistics_export(section:str,search:str="",date_from:str|None=None,d
     require_roles(actor,"owner","admin","manager")
     result=_poster_stat_filtered(section,actor.organization_id,search,date_from,date_to)
     return _excel_response("Poster",result["headers"],result["rows"],"poster-"+section+".xlsx")
+
+class FinanceCategoryUpdate(BaseModel):
+    name:str|None=Field(default=None,min_length=1,max_length=100)
+    kind:str|None=None
+    active:bool|None=None
+
+@app.get("/api/finance/categories/manage")
+def finance_categories_manage(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    return supabase.table("finance_categories").select("*").eq("organization_id",actor.organization_id).order("name").execute().data
+
+@app.patch("/api/finance/categories/{category_id}")
+def finance_category_update(category_id:str,body:FinanceCategoryUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    values=body.model_dump(exclude_none=True)
+    if "name" in values:
+        values["name"]=values["name"].strip()
+        if not values["name"]: raise HTTPException(400,"Укажите название")
+    if "kind" in values and values["kind"] not in ("income","expense"): raise HTTPException(400,"Неверный тип")
+    result=supabase.table("finance_categories").update(values).eq("id",category_id).eq("organization_id",actor.organization_id).execute().data
+    if not result: raise HTTPException(404,"Категория не найдена")
+    return result[0]
