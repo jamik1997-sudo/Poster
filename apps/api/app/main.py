@@ -2202,3 +2202,15 @@ async def menu_import_commit(section:str,file:UploadFile=File(...),actor:Actor=D
 @app.get("/api/menu/workshops")
 def menu_workshops(actor:Actor=Depends(require_actor)):
     return supabase.table("workshops").select("id,name,print_tickets").eq("organization_id",actor.organization_id).order("name").execute().data
+
+class PlatformClearBusinessData(BaseModel):
+    confirmation:str=""
+    dry_run:bool=True
+
+@app.post("/api/platform/organizations/{organization_id}/clear-data")
+def platform_clear_business_data(organization_id:str,body:PlatformClearBusinessData,user_id:str=Depends(require_user)):
+    require_platform_admin(user_id)
+    try:
+        return supabase.rpc("platform_clear_business_data",{"p_org":organization_id,"p_actor":user_id,"p_confirmation":body.confirmation,"p_dry_run":body.dry_run}).execute().data
+    except Exception as exc:
+        raise HTTPException(400,"Очистка не выполнена. Проверьте название фирмы. При ошибке все изменения отменяются.") from exc
