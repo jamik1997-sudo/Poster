@@ -1749,10 +1749,14 @@ def _all_rows(table,organization_id,select="*"):
         offset+=1000
 
 @app.get("/api/catalog/export")
-def catalog_export(actor:Actor=Depends(require_actor)):
+def catalog_export(product_type:str|None=None,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     categories={row["id"]:row["name"] for row in _all_rows("categories",actor.organization_id,"id,name")}
     products=_all_rows("products",actor.organization_id,"id,name,product_type,unit,barcode,price,cost,category_id,active")
+    if product_type:
+        if product_type not in ("product","dish","ingredient","semi_finished"):
+            raise HTTPException(400,"Неверный тип позиции")
+        products=[p for p in products if p.get("product_type")==product_type]
     names={"product":"Товар","dish":"Тех. карта","ingredient":"Ингредиент","semi_finished":"Полуфабрикат"}
     rows=[[p["id"],p["name"],names.get(p.get("product_type"),p.get("product_type")),categories.get(p.get("category_id"),""),p.get("unit","pcs"),p.get("barcode") or "",p.get("price",0),p.get("cost",0),"Да" if p.get("active",True) else "Нет"] for p in products]
     return _excel_response("Каталог",["ID","Название","Тип","Категория","Ед. измерения","Штрихкод","Цена","Себестоимость","Активен"],rows,"catalog.xlsx")
