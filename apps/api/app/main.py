@@ -2007,6 +2007,9 @@ POSTER_STAT_HEADERS={
  "products":["Товар","Модификатор","Кол-во","Валовый оборот","Скидка","Выручка","Прибыль"],
  "categories":["Категории","Кол-во","Себестоимость","Выручка","Сумма налога","Прибыль","Food cost"],
  "workshops":["Цех","Поштучные товары и тех. карты","Весовые","Выручка","Себестоимость","Прибыль"],
+ "finance_accounts":["Название","Тип","Баланс"],
+ "finance_transactions":["Дата","Категория","Комментарий","Сумма","Счет"],
+ "finance_cashflow":["За период"],
  "employees":["Официант","Выручка","Прибыль","Чеки","Средний чек","Среднее время"]
 }
 
@@ -2022,12 +2025,15 @@ async def _poster_stat_file(section,file):
     except Exception as exc: raise HTTPException(400,"Не удалось прочитать XLSX") from exc
     try:
         sheet=book.worksheets[0]
-        if sheet.max_row>100005 or sheet.max_column>50: raise HTTPException(413,"Максимум 100000 строк и 50 столбцов")
+        if (sheet.max_row or 0)>100005 or (sheet.max_column or 0)>50: raise HTTPException(413,"Максимум 100000 строк и 50 столбцов")
         expected=POSTER_STAT_HEADERS[section]; indexes=None; result=[]
         for number,row in enumerate(sheet.iter_rows(values_only=True),1):
             if indexes is None:
                 labels=[str(v).strip() if v is not None else "" for v in row]
-                if all(h in labels for h in expected): indexes=[labels.index(h) for h in expected]
+                if section=="finance_cashflow" and "За период" in labels and len(labels)>2:
+                    expected=["Статья"]+[str(v).strip() for v in row[1:]]
+                    indexes=list(range(len(row)))
+                elif all(h in labels for h in expected): indexes=[labels.index(h) for h in expected]
                 elif number>=10: raise HTTPException(400,"Файл не соответствует разделу. Нужны столбцы: "+", ".join(expected))
                 continue
             values=[]
@@ -2069,7 +2075,7 @@ def _poster_stat_filtered(section,organization_id,search="",date_from=None,date_
     report=reports[0]
     rows=report["rows"]
     if search: rows=[r for r in rows if search.casefold() in " ".join(str(v or "") for v in r).casefold()]
-    if section in ("sales","payments","receipts") and (date_from or date_to):
+    if section in ("sales","payments","receipts","finance_transactions") and (date_from or date_to):
         index=3 if section=="receipts" else 0
         rows=[r for r in rows if (not date_from or str(r[index] or "")[:10]>=date_from) and (not date_to or str(r[index] or "")[:10]<=date_to)]
     return {key:value for key,value in report.items() if key not in ("rows","organization_id","created_by","file_hash")} | {"rows":rows,"row_count":len(rows)}
