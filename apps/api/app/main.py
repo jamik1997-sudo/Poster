@@ -2149,6 +2149,8 @@ async def _parse_poster_menu(section,file):
             if key in text:return val
         return "pcs"
     result={}
+    parents={str(cell(row,"posterid product_id (не менять!)")):row for row in rows if not cell(row,"posterid modificator_id (не менять!)") and cell(row,"название")}
+    rows=sorted(rows,key=lambda row:bool(cell(row,"posterid modificator_id (не менять!)"))) if section=="products" else rows
     for number,row in enumerate(rows,2):
         name=str(cell(row,"категория" if section=="ingredient_categories" else "название") or "").strip()
         if not name:continue
@@ -2157,9 +2159,18 @@ async def _parse_poster_menu(section,file):
             continue
         kind={"products":"product","ingredients":"ingredient","dishes":"dish","semi_finished":"semi_finished"}[section]
         mod=str(cell(row,"posterid modificator_id (не менять!)") or "").strip()
-        if mod: name=name+" / "+mod
+        parent=None
+        variant_name=name
+        if mod:
+            parent=parents.get(str(cell(row,"posterid product_id (не менять!)")))
+            if parent is None:raise HTTPException(400,"Не найден основной товар для модификации "+name)
+            name=str(cell(parent,"название")).strip()+" — "+name
         key=str(cell(row,"posterid product_id (не менять!)") or name)+":"+mod
         entry=result.setdefault(key,{"name":name,"product_type":kind,"category":str(cell(row,"категория") or "").strip(),"price":round(amount(cell(row,"цена"))),"cost":round(amount(cell(row,"себестоимость без ндс","себестоимость"))),"unit":unit(cell(row,"ед. измерения")),"ingredients":[],"source":{}})
+        if parent is not None:
+            entry["parent_name"]=str(cell(parent,"название")).strip()
+            entry["variant_name"]=variant_name
+            entry["category"]=str(cell(parent,"категория") or "").strip()
         if entry["price"]<0 or entry["cost"]<0:raise HTTPException(400,f"Строка {number}: отрицательная цена")
         entry["source"]={headers[i]:str(v) if v is not None else None for i,v in enumerate(row) if i<len(headers) and headers[i]}
         ingredient=str(cell(row,"состав") or "").strip()
