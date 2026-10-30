@@ -245,33 +245,25 @@ class ProductIn(BaseModel):
     parent_product_id:str|None=None
     variant_name:str|None=Field(default=None,min_length=1,max_length=100)
 
+def _save_catalog_product(organization_id:str,product_id:str|None,values:dict):
+    for key in ("name","price","cost","unit","product_type","active","variant_name"):
+        if key in values and values[key] is None:
+            raise HTTPException(400,"Поле «"+key+"» не может быть пустым")
+    values.pop("organization_id",None)
+    try:
+        return supabase.rpc("save_product_catalog_atomic",{"p_org":organization_id,"p_product":product_id,"p_values":values}).execute().data
+    except Exception as exc:
+        message=str(getattr(exc,"message",""))
+        allowed=("Неверные данные товара","Товар не найден","Неверный тип позиции","Неверная единица измерения","Категория не принадлежит фирме","Нельзя изменить основной товар варианта","Неверный основной товар","Основной товар скрыт","Название варианта должно содержать от 1 до 100 символов","Такой вариант уже существует","Выберите основной товар","Товар с вариантами нельзя превратить в ингредиент или полуфабрикат","Название должно содержать от 1 до 200 символов")
+        if message in allowed: raise HTTPException(400,message) from exc
+        if str(getattr(exc,"code",""))=="23505": raise HTTPException(400,"Такой штрихкод уже используется") from exc
+        raise HTTPException(400,"Не удалось сохранить товар") from exc
+
 @app.post("/api/products",status_code=201)
 def create_product(body:ProductIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
-    if body.organization_id != actor.organization_id:
-        raise HTTPException(403,"Организация не совпадает")
-    if body.product_type not in ("product","dish","ingredient","semi_finished"):
-        raise HTTPException(400,"Неверный тип позиции")
-    values=body.model_dump(exclude_none=True)
-    if body.parent_product_id:
-        parents=supabase.table("products").select("id,name,product_type,category_id,parent_product_id").eq("id",body.parent_product_id).eq("organization_id",actor.organization_id).eq("active",True).execute().data
-        if not parents or parents[0].get("parent_product_id"):
-            raise HTTPException(400,"Основной товар не найден или сам является вариантом")
-        parent=parents[0]
-        if parent["product_type"] not in ("product","dish"):
-            raise HTTPException(400,"Варианты доступны для товаров и блюд")
-        variant=(body.variant_name or body.name).strip()
-        if not variant: raise HTTPException(400,"Введите название варианта")
-        siblings=supabase.table("products").select("variant_name").eq("parent_product_id",parent["id"]).eq("organization_id",actor.organization_id).eq("active",True).execute().data
-        if any(str(x.get("variant_name") or "").strip().casefold()==variant.casefold() for x in siblings):
-            raise HTTPException(400,"Такой вариант уже существует")
-        values.update(name=parent["name"]+" — "+variant,variant_name=variant,product_type=parent["product_type"],category_id=parent.get("category_id"))
-    elif body.variant_name:
-        raise HTTPException(400,"Выберите основной товар")
-    try:
-        return supabase.table("products").insert(values).execute().data[0]
-    except Exception as exc:
-        raise HTTPException(400,"Не удалось создать товар") from exc
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    return _save_catalog_product(actor.organization_id,None,body.model_dump(exclude_none=True))
 
 @app.get("/api/stock")
 def stock(actor:Actor=Depends(require_actor)):
@@ -697,7 +689,8 @@ def create_category(body:CategoryIn,actor:Actor=Depends(require_actor)):
 
 class ProductUpdate(BaseModel):
     organization_id:str
-    name:str|None=None
+    name:str|None=Field(default=None,min_length=1,max_length=200)
+    variant_name:str|None=Field(default=None,min_length=1,max_length=100)
     price:int|None=Field(default=None,ge=0)
     cost:int|None=Field(default=None,ge=0)
     barcode:str|None=None
@@ -710,13 +703,9 @@ class ProductUpdate(BaseModel):
 def update_product(product_id:str,body:ProductUpdate,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
-    if body.product_type is not None and body.product_type not in ("product","dish","ingredient","semi_finished"):
-        raise HTTPException(400,"Неверный тип позиции")
-    values=body.model_dump(exclude_none=True); values.pop("organization_id",None)
+    values=body.model_dump(exclude_unset=True); values.pop("organization_id",None)
     if not values: raise HTTPException(400,"Нет изменений")
-    rows=supabase.table("products").update(values).eq("id",product_id).eq("organization_id",actor.organization_id).execute().data
-    if not rows: raise HTTPException(404,"Товар не найден")
-    return rows[0]
+    return _save_catalog_product(actor.organization_id,product_id,values)
 
 class ReceiptItem(BaseModel):
     product_id:str
