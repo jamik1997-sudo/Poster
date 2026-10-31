@@ -391,6 +391,25 @@ def customer_create(body:CustomerIn,actor:Actor=Depends(require_actor)):
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     return supabase.table("customers").insert(body.model_dump(exclude_none=True)).execute().data[0]
 
+class CustomerUpdate(BaseModel):
+    organization_id:str
+    name:str=Field(min_length=1,max_length=160)
+    phone:str|None=None
+    birthday:str|None=None
+
+@app.patch("/api/customers/{customer_id}")
+def customer_update(customer_id:str,body:CustomerUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","seller")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    name=body.name.strip()
+    if not name: raise HTTPException(400,"Введите имя клиента")
+    if body.birthday:
+        try: datetime.fromisoformat(body.birthday)
+        except ValueError as exc: raise HTTPException(400,"Неверная дата рождения") from exc
+    result=supabase.table("customers").update({"name":name,"phone":body.phone or None,"birthday":body.birthday or None}).eq("id",customer_id).eq("organization_id",actor.organization_id).execute().data
+    if not result: raise HTTPException(404,"Клиент не найден")
+    return result[0]
+
 @app.get("/api/marketing")
 def marketing(actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
@@ -449,16 +468,41 @@ def marketing_exclusion_create(promotion_id:str,body:ExclusionIn,actor:Actor=Dep
     return supabase.table("promotion_exclusions").upsert({"organization_id":actor.organization_id,"promotion_id":promotion_id,"product_id":body.product_id,"reason":body.reason}).execute().data[0]
 
 class MarketingStatusIn(BaseModel):
-    organization_id:str; active:bool
+    organization_id:str
+    active:bool|None=None
+    name:str|None=Field(default=None,min_length=1,max_length=120)
+    min_spend:int|None=Field(default=None,ge=0)
+    discount_percent:float|None=Field(default=None,ge=0,le=100)
+    program_type:str|None=None
+    value:float|None=Field(default=None,gt=0,le=100)
+    min_order:int|None=Field(default=None,ge=0)
+    starts_at:str|None=None
+    ends_at:str|None=None
+
 @app.patch("/api/marketing/{entity}/{entity_id}")
 def marketing_status(entity:str,entity_id:str,body:MarketingStatusIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
-    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     table={"groups":"customer_groups","programs":"loyalty_programs","promotions":"promotions"}.get(entity)
     if not table: raise HTTPException(404)
-    rows=supabase.table(table).update({"active":body.active}).eq("id",entity_id).eq("organization_id",actor.organization_id).execute().data
-    if not rows: raise HTTPException(404,"Запись не найдена")
-    return rows[0]
+    values=body.model_dump(exclude_unset=True);values.pop("organization_id",None)
+    allowed={"groups":{"active","name","min_spend","discount_percent"},"programs":{"active","name","program_type","value","min_order"},"promotions":{"active","name","discount_percent","starts_at","ends_at"}}[entity]
+    if not values or set(values)-allowed: raise HTTPException(400,"Неверные поля записи")
+    if any(v is None for k,v in values.items() if k not in ("starts_at","ends_at")): raise HTTPException(400,"Обязательное поле не заполнено")
+    if "name" in values:
+        values["name"]=values["name"].strip()
+        if not values["name"]: raise HTTPException(400,"Введите название")
+    if "program_type" in values and values["program_type"] not in ("discount","cashback"): raise HTTPException(400,"Неверный тип программы")
+    existing=supabase.table(table).select("*").eq("id",entity_id).eq("organization_id",actor.organization_id).execute().data
+    if not existing: raise HTTPException(404,"Запись не найдена")
+    if entity=="promotions":
+        combined={**existing[0],**values}
+        try:
+            start=datetime.fromisoformat(combined["starts_at"]) if combined.get("starts_at") else None
+            end=datetime.fromisoformat(combined["ends_at"]) if combined.get("ends_at") else None
+            if start and end and end.replace(tzinfo=None)<start.replace(tzinfo=None): raise ValueError()
+        except ValueError as exc: raise HTTPException(400,"Проверьте период акции") from exc
+    return supabase.table(table).update(values).eq("id",entity_id).eq("organization_id",actor.organization_id).execute().data[0]
 
 @app.get("/api/dashboard")
 def dashboard(actor:Actor=Depends(require_actor)):
@@ -785,6 +829,20 @@ def inventory_review(inventory_id:str,body:InventoryReviewIn,actor:Actor=Depends
 def stock_documents(limit:int=100,actor:Actor=Depends(require_actor)):
     return supabase.table("stock_docs").select("*,warehouses!stock_docs_warehouse_id_fkey(name),stock_doc_items(quantity,unit_cost,products(name))").eq("organization_id",actor.organization_id).order("created_at",desc=True).limit(min(limit,500)).execute().data
 
+@app.get("/api/stock/journal/{section}")
+def stock_journal(section:str,search:str="",warehouse_id:str|None=None,date_from:str|None=None,date_to:str|None=None,status:str="",offset:int=0,actor:Actor=Depends(require_actor)):
+    require_roles(actor,*(("owner","admin","manager","storekeeper","cashier","seller") if section=="inventory" else ("owner","admin","manager","storekeeper")))
+    if section not in ("supply","moving","waste","inventory"): raise HTTPException(400,"Неверный раздел")
+    try:
+        from datetime import datetime,timedelta
+        start=datetime.strptime(date_from,"%Y-%m-%d").isoformat()+"+00:00" if date_from else None
+        end=(datetime.strptime(date_to,"%Y-%m-%d")+timedelta(days=1)).isoformat()+"+00:00" if date_to else None
+        if warehouse_id:
+            from uuid import UUID
+            warehouse_id=str(UUID(warehouse_id))
+    except ValueError as exc: raise HTTPException(400,"Проверьте даты и склад") from exc
+    return supabase.rpc("stock_document_journal",{"p_org":actor.organization_id,"p_section":section,"p_search":search[:200],"p_warehouse":warehouse_id or None,"p_from":start,"p_to":end,"p_status":status,"p_offset":max(0,offset)}).execute().data
+
 @app.get("/api/stock/movements")
 def stock_movements(limit:int=200,actor:Actor=Depends(require_actor)):
     return supabase.table("stock_movements").select("id,movement_type,quantity,unit_cost,created_at,note,products(name),warehouses(name)").eq("organization_id",actor.organization_id).order("created_at",desc=True).limit(min(limit,1000)).execute().data
@@ -887,6 +945,27 @@ def finance_account_create(body:FinanceAccountIn,actor:Actor=Depends(require_act
     try:
         return supabase.table("finance_accounts").insert({"organization_id":actor.organization_id,"name":name,"account_type":body.account_type,"opening_balance":body.opening_balance}).execute().data[0]
     except Exception as exc: raise HTTPException(400,"Не удалось создать счёт. Возможно, название уже используется.") from exc
+
+class FinanceAccountUpdate(BaseModel):
+    organization_id:str
+    name:str|None=Field(default=None,min_length=1,max_length=120)
+    account_type:str|None=None
+    active:bool|None=None
+
+@app.patch("/api/finance/accounts/{account_id}")
+def finance_account_update(account_id:str,body:FinanceAccountUpdate,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    changes=body.model_dump(exclude_unset=True);changes.pop("organization_id",None)
+    if not changes or any(v is None for v in changes.values()): raise HTTPException(400,"Нет корректных изменений")
+    if "name" in changes:
+        changes["name"]=changes["name"].strip()
+        if not changes["name"]: raise HTTPException(400,"Введите название")
+    if "account_type" in changes and changes["account_type"] not in ("cash","bank"): raise HTTPException(400,"Неверный тип счёта")
+    try: result=supabase.table("finance_accounts").update(changes).eq("id",account_id).eq("organization_id",actor.organization_id).execute().data
+    except Exception as exc: raise HTTPException(400,"Не удалось сохранить счёт. Проверьте уникальность названия.") from exc
+    if not result: raise HTTPException(404,"Счёт не найден")
+    return result[0]
 
 @app.get("/api/finance/accounts/export")
 def finance_accounts_export(actor:Actor=Depends(require_actor)):
@@ -1486,6 +1565,9 @@ def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(re
     rows=supabase.table("memberships").select("id,user_id,role").eq("id",membership_id).eq("organization_id",actor.organization_id).limit(1).execute().data
     if not rows: raise HTTPException(404,"Сотрудник не найден")
     if rows[0]["role"]=="owner": raise HTTPException(409,"Владельца нельзя изменить")
+    if body.location_ids is not None:
+        valid=supabase.table("locations").select("id").eq("organization_id",actor.organization_id).in_("id",body.location_ids).execute().data if body.location_ids else []
+        if len(valid)!=len(set(body.location_ids)): raise HTTPException(400,"Неверный филиал")
     changes={}
     if body.role is not None:
         if body.role not in ("admin","manager","cashier","seller","waiter","storekeeper"): raise HTTPException(400,"Неверная роль")
@@ -1493,8 +1575,6 @@ def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(re
     if body.active is not None: changes["active"]=body.active
     if changes: supabase.table("memberships").update(changes).eq("id",membership_id).execute()
     if body.location_ids is not None:
-        valid=supabase.table("locations").select("id").eq("organization_id",actor.organization_id).in_("id",body.location_ids).execute().data if body.location_ids else []
-        if len(valid)!=len(set(body.location_ids)): raise HTTPException(400,"Неверный филиал")
         supabase.table("membership_locations").delete().eq("membership_id",membership_id).execute()
         if body.location_ids: supabase.table("membership_locations").insert([{"membership_id":membership_id,"location_id":x} for x in body.location_ids]).execute()
     return {"ok":True}

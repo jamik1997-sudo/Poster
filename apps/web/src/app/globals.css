@@ -46,3 +46,37 @@ html{scroll-behavior:smooth}button,select,summary{cursor:pointer}button{transiti
 @media(max-width:760px){.workspaceMenuToggle{display:block;position:fixed;top:12px;left:14px;z-index:130;background:#fff;border:1px solid #dfe6e9;border-radius:7px;padding:11px 14px;color:#42654c;min-height:44px}.workspaceMenuBackdrop{display:block;position:fixed;inset:0;z-index:110;border:0;background:#192c2566}.shell .sidebar{display:flex!important;width:270px!important;height:100dvh;position:fixed!important;inset:0 auto 0 0!important;transform:translateX(-100%);transition:transform .2s;z-index:120;padding-top:75px}.shell .sidebar.workspaceMenuOpen{transform:translateX(0)}.shell .content{margin-left:0!important;width:100%!important;padding:77px 16px 25px}.shell .content>header{align-items:flex-start;flex-direction:column;gap:14px}.shell .content h1{font-size:25px}.shell .stats{grid-template-columns:repeat(2,minmax(0,1fr))}.shell .stats article{padding:17px}.shell .stats article>b,.shell .stats article>strong{font-size:21px}.shell .grid2{grid-template-columns:1fr}.shell .panel,.shell .posterPanel{max-width:100%;overflow-x:auto}.shell .toolbar input{flex:1;min-width:120px}.workspaceWelcome{padding:23px 18px}.workspaceWelcome>h2{font-size:23px}.setupSteps{grid-template-columns:1fr}.setupSteps article{padding:22px 12px}.setupSteps p{min-height:0}.shell td,.shell th{padding:12px;font-size:12px}.shell .content button{min-height:42px}.shell .subNav{padding-top:12px;padding-bottom:12px}.shell .profile{margin-top:20px}}
 
 .workspaceCreate{margin-bottom:20px;border:1px solid #e1e7eb;border-radius:7px;background:#fff;align-self:start}.workspaceCreate>summary{padding:15px 20px;cursor:pointer;color:#3c8753;font-size:14px;font-weight:600;list-style:none;display:flex;align-items:center;justify-content:space-between}.workspaceCreate>summary:after{content:"+";font-size:20px}.workspaceCreate[open]>summary:after{content:"−"}.workspaceCreate[open]>summary{border-bottom:1px solid #edf0f2}.workspaceCreate>.panel{border:0;border-radius:0}.shell .formRow{flex-wrap:wrap;gap:12px}.shell .formGrid label{display:flex;flex-direction:column;gap:7px;color:#70808a;font-size:12px}.shell .formGrid label:has(input[type=checkbox]){flex-direction:row;align-items:center}.shell input[type=checkbox]{min-height:16px!important;width:16px!important;accent-color:#4b9d64}.shell .permissionGrid label{padding:10px;border:1px solid #e5ebe7;border-radius:5px}.shell .tablePanel:has(tbody:empty):after{content:"Записей пока нет. Добавьте запись с помощью кнопки выше.";display:block;padding:35px;text-align:center;color:#83918d;font-size:13px}@media print{.sidebar,.workspaceMenuToggle,.workspaceMenuBackdrop,.headerActions,.toolbar,.workspaceCreate{display:none!important}.shell .content{margin:0!important;width:100%!important;padding:0!important}.shell{background:#fff!important}}
+
+/* Management reference alignment: scoped to the admin shell. */
+.shell{background:#fff;color:#333;font-family:Arial,Helvetica,sans-serif}
+.shell .sidebar{background:#f7f7f7;border-right:1px solid #ddd;padding:20px 0 12px}
+.shell .brand{padding:0 16px 20px;margin-bottom:10px;border-bottom:1px solid #e5e5e5}
+.shell .navigationSearch{width:calc(100% - 24px);margin:0 12px 12px;border-radius:4px;background:#fff}
+.shell .navGroup summary{border-radius:0;min-height:38px;padding:9px 16px;font-size:14px;color:#444}
+.shell .navGroup summary b{font-weight:400}
+.shell .navGroup[open] summary{background:transparent;color:#333}
+.shell .subNav{margin:0;padding:7px 16px 7px 47px;border:0;border-radius:0;font-size:14px;color:#428bca}
+.shell .subNav:hover{background:#eef2f5;color:#2a6496}
+.shell .subNav.active{border:0;background:#e3edf9;color:#333;padding-left:47px}
+.shell .navItem{border-radius:0;font-size:14px;padding:10px 16px}
+.shell .profile{padding:12px 15px;border-top:1px solid #ddd}
+.shell .content,.shell .posterContent{background:#fff}
+.shell .content>header,.shell .posterHeader{margin-bottom:16px;padding-bottom:18px;border-bottom:1px solid #eee}
+.shell .content h1{font-size:25px;letter-spacing:0;font-weight:600;color:#333}
+.shell .content button,.shell .content select,.shell .content input{border-radius:4px;font-size:14px;min-height:34px}
+.shell .content button.primary,.shell .content .primary{border-radius:4px;background:#5cb85c;border-color:#4cae4c;font-size:14px;padding:8px 14px}
+.shell .content .primary:hover{background:#449d44;border-color:#398439}
+.shell .panel,.shell .posterPanel{border-radius:4px;border-color:#ddd;box-shadow:none}
+.shell .tablePanel{border:0}
+.shell table{font-size:14px}
+.shell th{background:#fff;color:#555;font-size:13px;border-top:0;border-bottom:2px solid #ddd;padding:11px 10px}
+.shell td{font-size:14px;padding:10px;border-top:1px solid #ddd;color:#333}
+.shell tbody tr:hover{background:#f5f5f5}
+.shell .pagination{border-top:1px solid #ddd;border-radius:0}
+.shell .toolbar{padding:8px 0;margin-bottom:12px}
+.shell .stats article{border-radius:4px}
+.shell .content a:not(.primary):not(.brand):not(.subNav):not(.navItem){color:#428bca}
+.shell .editorDrawer{border-left:1px solid #ddd}
+.shell .editorDrawer h2{font-size:21px}
+@media(min-width:761px){.shell .sidebar{width:218px}.shell .content{margin-left:218px;width:calc(100% - 218px);padding:24px 28px}}
+@media print{.shell .drawerBackdrop{position:static;background:#fff}.shell .editorDrawer{width:100%;height:auto;box-shadow:none;border:0}}
