@@ -876,7 +876,7 @@ def report_summary(date_from:str,date_to:str,actor:Actor=Depends(require_actor))
     payment_totals={}
     for payment in methods: payment_totals[payment["method"]]=payment_totals.get(payment["method"],0)+int(payment["amount"])
     summary["payments"]=[{"method":k,"amount":v} for k,v in payment_totals.items()]
-    movements=supabase.table("cash_movements").select("movement_type,amount,category,created_at").eq("organization_id",actor.organization_id).gte("created_at",date_from).lt("created_at",date_to).execute().data
+    movements=supabase.table("cash_movements").select("movement_type,amount,category,created_at").eq("organization_id",actor.organization_id).eq("status","posted").is_("transfer_id","null").gte("created_at",date_from).lt("created_at",date_to).execute().data
     excluded={x["name"] for x in supabase.table("finance_categories").select("name").eq("organization_id",actor.organization_id).eq("include_in_pnl",False).execute().data}
     pnl_movements=[x for x in movements if x.get("category") not in excluded]
     summary["pnl_income"]=sum(int(x["amount"]) for x in pnl_movements if x["movement_type"]=="income")
@@ -932,9 +932,9 @@ def finance_accounts_list(actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier","seller")
     accounts=_all_rows("finance_accounts",actor.organization_id,"id,name,account_type,opening_balance,active,created_at")
     changes={}
-    for row in _all_rows("cash_movements",actor.organization_id,"account_id,movement_type,amount"):
-        key=row.get("account_id")
-        if key: changes[key]=changes.get(key,0)+(int(row["amount"]) if row["movement_type"]=="income" else -int(row["amount"]))
+    for row in _all_rows("cash_movements",actor.organization_id,"account_id,movement_type,amount,status"):
+        key=row.get("account_id") if row.get("status","posted")=="posted" else None
+        if key: changes[key]=changes.get(key,0)+(int(row["amount"]) if row["movement_type"] in ("income","deposit") else -int(row["amount"]))
     return [{**x,"balance":int(x["opening_balance"])+changes.get(x["id"],0)} for x in accounts]
 
 @app.post("/api/finance/accounts",status_code=201)
@@ -977,7 +977,7 @@ def finance_accounts_export(actor:Actor=Depends(require_actor)):
 @app.get("/api/finance/movements")
 def finance_movements_list(date_from:str|None=None,date_to:str|None=None,offset:int=0,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
-    query=supabase.table("cash_movements").select("id,movement_type,amount,category,note,account_id,created_at").eq("organization_id",actor.organization_id)
+    query=supabase.table("cash_movements").select("id,movement_type,amount,category,note,account_id,created_at,status,transfer_id,stock_document_id,shift_id").eq("organization_id",actor.organization_id)
     if date_from: query=query.gte("created_at",date_from+"T00:00:00+00:00")
     if date_to: query=query.lte("created_at",date_to+"T23:59:59.999999+00:00")
     return query.order("created_at",desc=True).range(max(0,offset),max(0,offset)+99).execute().data
@@ -2123,13 +2123,13 @@ async def customers_import(file:UploadFile=File(...),actor:Actor=Depends(require
 @app.get("/api/finance/export")
 def finance_export(date_from:str|None=None,date_to:str|None=None,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
-    query=supabase.table("cash_movements").select("created_at,movement_type,amount,category,note,account_id").eq("organization_id",actor.organization_id).order("created_at",desc=True)
+    query=supabase.table("cash_movements").select("created_at,movement_type,amount,category,note,account_id,status,transfer_id,stock_document_id").eq("organization_id",actor.organization_id).order("created_at",desc=True)
     if date_from: query=query.gte("created_at",date_from)
     if date_to: query=query.lte("created_at",date_to)
     movements=query.limit(10000).execute().data or []
     accounts={x["id"]:x["name"] for x in _all_rows("finance_accounts",actor.organization_id,"id,name")}
-    rows=[[x["created_at"],"Доход" if x["movement_type"]=="income" else "Расход",x["amount"],x.get("category") or "",x.get("note") or "",accounts.get(x.get("account_id"),"")] for x in movements]
-    return _excel_response("Транзакции",["Дата","Тип","Сумма","Категория","Комментарий","Счёт"],rows,"finance.xlsx")
+    rows=[[x["created_at"],"Доход" if x["movement_type"]=="income" else "Расход",x["amount"],x.get("category") or "",x.get("note") or "",accounts.get(x.get("account_id"),""),x.get("status","posted"),str(x.get("transfer_id") or ""),str(x.get("stock_document_id") or "")] for x in movements]
+    return _excel_response("Транзакции",["Дата","Тип","Сумма","Категория","Комментарий","Счёт","Статус","ID перевода","ID поставки"],rows,"finance.xlsx")
 
 @app.post("/api/finance/import")
 async def finance_import(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
@@ -2519,3 +2519,64 @@ def platform_clear_business_data(organization_id:str,body:PlatformClearBusinessD
         return supabase.rpc("platform_clear_business_data",{"p_org":organization_id,"p_actor":user_id,"p_confirmation":body.confirmation,"p_dry_run":body.dry_run}).execute().data
     except Exception as exc:
         raise HTTPException(400,"Очистка не выполнена. Проверьте название фирмы. При ошибке все изменения отменяются.") from exc
+
+# Atomic financial operations: paired transfers, supplier settlement and audited corrections.
+class FinanceTransferIn(BaseModel):
+    organization_id:str
+    source_account_id:str
+    destination_account_id:str
+    amount:int=Field(gt=0)
+    request_id:str
+    note:str|None=Field(default=None,max_length=500)
+
+class FinanceCancelIn(BaseModel):
+    organization_id:str
+    reason:str=Field(min_length=1,max_length=500)
+
+class SupplyPaymentIn(BaseModel):
+    organization_id:str
+    document_id:str
+    account_id:str
+    amount:int=Field(gt=0)
+    note:str|None=Field(default=None,max_length=500)
+
+def _finance_rpc(name:str,params:dict):
+    try: return supabase.rpc(name,params).execute().data
+    except Exception as exc: raise HTTPException(400,str(exc)) from exc
+
+@app.post("/api/finance/transfers")
+def finance_transfer(body:FinanceTransferIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    return _finance_rpc("finance_transfer_atomic",{"p_org":actor.organization_id,"p_from":body.source_account_id,"p_to":body.destination_account_id,"p_amount":body.amount,"p_note":body.note,"p_request":body.request_id,"p_actor":actor.user_id})
+
+@app.post("/api/finance/movements/{movement_id}/cancel")
+def finance_cancel(movement_id:str,body:FinanceCancelIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    return _finance_rpc("finance_cancel_atomic",{"p_org":actor.organization_id,"p_movement":movement_id,"p_reason":body.reason,"p_actor":actor.user_id})
+
+@app.patch("/api/finance/movements/{movement_id}")
+def finance_edit(movement_id:str,body:CashMovementIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    return _finance_rpc("finance_edit_atomic",{"p_org":actor.organization_id,"p_movement":movement_id,"p_kind":body.movement_type,"p_amount":body.amount,"p_account":body.account_id,"p_category":body.category,"p_note":body.note,"p_actor":actor.user_id})
+
+@app.get("/api/finance/payables")
+def finance_payables(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    docs=supabase.table("stock_docs").select("id,created_at,note,suppliers(name),stock_doc_items(quantity,unit_cost)").eq("organization_id",actor.organization_id).eq("doc_type","receipt").eq("status","posted").order("created_at",desc=True).limit(1000).execute().data
+    paid={}
+    for m in _all_rows("cash_movements",actor.organization_id,"stock_document_id,amount,status"):
+        if m.get("stock_document_id") and m.get("status")=="posted": paid[m["stock_document_id"]]=paid.get(m["stock_document_id"],0)+int(m["amount"])
+    result=[]
+    for d in docs:
+        total=sum(float(i["quantity"])*int(i["unit_cost"]) for i in d.pop("stock_doc_items",[]))
+        result.append({**d,"total":total,"paid":paid.get(d["id"],0),"remaining":max(0,total-paid.get(d["id"],0))})
+    return result
+
+@app.post("/api/finance/supply-payments")
+def finance_pay_supply(body:SupplyPaymentIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    return _finance_rpc("finance_pay_supply_atomic",{"p_org":actor.organization_id,"p_document":body.document_id,"p_account":body.account_id,"p_amount":body.amount,"p_note":body.note,"p_actor":actor.user_id})
