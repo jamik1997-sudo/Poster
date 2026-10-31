@@ -1806,6 +1806,95 @@ def _all_rows(table,organization_id,select="*"):
         if len(page)<1000: return result
         offset+=1000
 
+STOCK_FILE_SECTIONS={"supply":"receipt","moving":"transfer","waste":"writeoff","inventory":"inventory"}
+STOCK_FILE_HEADERS=["Документ","Склад","Склад назначения","Поставщик","ID товара","Товар","Ед. измерения","Количество","Себестоимость","Комментарий"]
+
+@app.get("/api/stock/files/{section}/export")
+def stock_document_export(section:str,template:bool=False,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if section not in STOCK_FILE_SECTIONS: raise HTTPException(400,"Неизвестный вид документа")
+    headers=list(STOCK_FILE_HEADERS)
+    if section=="inventory": headers[7]="Фактический остаток"
+    if template: return _excel_response("Шаблон",headers,[],"stock_"+section+"_template.xlsx")
+    products={x["id"]:x for x in _all_rows("products",actor.organization_id,"id,name,unit")}
+    warehouses={x["id"]:x["name"] for x in _all_rows("warehouses",actor.organization_id,"id,name")}
+    suppliers={x["id"]:x["name"] for x in _all_rows("suppliers",actor.organization_id,"id,name")}
+    rows=[]
+    if section=="inventory":
+        docs=_all_rows("inventory_docs",actor.organization_id,"id,warehouse_id,note,inventory_items(product_id,actual_qty)")
+    else:
+        docs=_all_rows("stock_docs",actor.organization_id,"id,doc_type,warehouse_id,destination_warehouse_id,supplier_id,note,stock_doc_items(product_id,quantity,unit_cost)")
+        docs=[d for d in docs if d["doc_type"]==STOCK_FILE_SECTIONS[section]]
+    for d in docs:
+        for line in d.get("inventory_items" if section=="inventory" else "stock_doc_items",[]):
+            p=products.get(line["product_id"],{})
+            rows.append([d["id"],warehouses.get(d["warehouse_id"],""),warehouses.get(d.get("destination_warehouse_id"),""),suppliers.get(d.get("supplier_id"),""),line["product_id"],p.get("name",""),p.get("unit",""),line.get("actual_qty",line.get("quantity",0)),line.get("unit_cost",0),d.get("note") or ""])
+            if len(rows)>10000: raise HTTPException(413,"В выгрузке больше 10000 строк")
+    return _excel_response("Документы",headers,rows,"stock_"+section+".xlsx")
+
+def _stock_file_preview(section,headers,rows,products,warehouses,suppliers,default_warehouse=None,default_destination=None):
+    from decimal import Decimal,InvalidOperation
+    if section not in STOCK_FILE_SECTIONS: raise HTTPException(400,"Неизвестный вид документа")
+    aliases={"doc":("документ","номер документа","номер"),"warehouse":("склад","склад отправитель","склад-отправитель"),"destination":("склад назначения","склад получатель","склад-получатель"),"supplier":("поставщик",),"id":("id товара","id продукта"),"name":("товар","название","наименование","ингредиент"),"unit":("ед. измерения","единица","ед. изм."),"quantity":("фактический остаток","факт","фактическое количество") if section=="inventory" else ("количество","кол-во"),"cost":("себестоимость","цена за единицу","цена"),"note":("комментарий","примечание")}
+    indexes={k:_header_index(headers,*v) for k,v in aliases.items()}
+    if indexes["quantity"] is None or (indexes["id"] is None and indexes["name"] is None): raise HTTPException(400,"Нужна подробная таблица с товарами и количеством. Скачайте шаблон этого раздела.")
+    def resolve(values,value,title,number):
+        value=str(value or "").strip()
+        found=[x for x in values if x["id"]==value or str(x["name"]).strip().casefold()==value.casefold()]
+        if len(found)!=1: raise HTTPException(400,f"Строка {number}: {title} «{value}» не найден или неоднозначен")
+        return found[0]
+    def numeric(value,number,label,allow_zero):
+        try:
+            if isinstance(value,bool): raise InvalidOperation()
+            v=Decimal(str(value).replace(" ","").replace("\u00a0","").replace(",","."))
+            if not v.is_finite() or v<0 or (v==0 and not allow_zero): raise InvalidOperation()
+            return v
+        except (InvalidOperation,ValueError,TypeError): raise HTTPException(400,f"Строка {number}: неверное значение «{label}»")
+    documents={}
+    for number,row in enumerate(rows,2):
+        if not any(v is not None and str(v).strip() for v in row): continue
+        pid=str(_cell(row,indexes["id"]) or "").strip()
+        p=resolve(products,pid or _cell(row,indexes["name"]),"товар",number)
+        unit=str(_cell(row,indexes["unit"]) or "").strip()
+        unit={"шт":"pcs","шт.":"pcs","кг":"kg","г":"g","л":"l","мл":"ml"}.get(unit,unit)
+        if unit and unit!=p["unit"]: raise HTTPException(400,f"Строка {number}: единица измерения не совпадает с товаром")
+        w=resolve(warehouses,_cell(row,indexes["warehouse"]) or default_warehouse,"склад",number)
+        dest=resolve(warehouses,_cell(row,indexes["destination"]) or default_destination,"склад назначения",number) if section=="moving" else None
+        if dest and dest["id"]==w["id"]: raise HTTPException(400,f"Строка {number}: склады должны различаться")
+        supplier_value=_cell(row,indexes["supplier"]) if section=="supply" else None
+        supplier=resolve(suppliers,supplier_value,"поставщик",number) if supplier_value else None
+        quantity=numeric(_cell(row,indexes["quantity"]),number,"количество",section=="inventory")
+        cost=numeric(_cell(row,indexes["cost"]) or 0,number,"себестоимость",True)
+        if quantity>Decimal("1000000000") or cost>Decimal("1000000000000"): raise HTTPException(400,f"Строка {number}: слишком большое число")
+        key=str(_cell(row,indexes["doc"]) or "1").strip()
+        note=str(_cell(row,indexes["note"]) or "").strip()
+        meta=(w["id"],dest["id"] if dest else None,supplier["id"] if supplier else None,note)
+        if key not in documents:
+            documents[key]={"key":key,"warehouse_id":meta[0],"destination_warehouse_id":meta[1],"supplier_id":meta[2],"note":note,"lines":[]}
+        d=documents[key]
+        if (d["warehouse_id"],d["destination_warehouse_id"],d["supplier_id"],d["note"])!=meta: raise HTTPException(400,f"Строка {number}: реквизиты одного документа различаются")
+        if any(x["product_id"]==p["id"] for x in d["lines"]): raise HTTPException(400,f"Строка {number}: товар повторяется в документе")
+        d["lines"].append({"product_id":p["id"],"name":p["name"],"quantity":float(quantity),"unit_cost":round(cost)})
+        if len(d["lines"])>500 or len(documents)>100: raise HTTPException(413,"Максимум 100 документов и 500 товаров в каждом")
+    if not documents: raise HTTPException(400,"В файле нет строк документов")
+    return {"documents":list(documents.values()),"row_count":sum(len(d["lines"]) for d in documents.values())}
+
+@app.post("/api/stock/files/{section}/preview")
+async def stock_document_preview(section:str,file:UploadFile=File(...),warehouse_id:str|None=None,destination_warehouse_id:str|None=None,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    headers,rows=await _read_excel_upload(file)
+    return _stock_file_preview(section,headers,rows,
+      [p for p in _all_rows("products",actor.organization_id,"id,name,unit,active") if p["active"]],
+      [w for w in _all_rows("warehouses",actor.organization_id,"id,name,active") if w["active"]],
+      _all_rows("suppliers",actor.organization_id,"id,name"),warehouse_id,destination_warehouse_id)
+
+@app.get("/api/stock/movements/export")
+def stock_movement_export(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    rows=_all_rows("stock_movements",actor.organization_id,"created_at,movement_type,quantity,unit_cost,note,products(name),warehouses(name)")
+    if len(rows)>10000: raise HTTPException(413,"В выгрузке больше 10000 строк")
+    return _excel_response("Движение",["Дата","Операция","Склад","Товар","Количество","Себестоимость","Комментарий"],[[x["created_at"],x["movement_type"],(x.get("warehouses") or {}).get("name",""),(x.get("products") or {}).get("name",""),x["quantity"],x["unit_cost"],x.get("note") or ""] for x in rows],"stock_movements.xlsx")
+
 @app.get("/api/catalog/export")
 def catalog_export(product_type:str|None=None,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
