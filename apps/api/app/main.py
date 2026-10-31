@@ -888,6 +888,12 @@ def finance_account_create(body:FinanceAccountIn,actor:Actor=Depends(require_act
         return supabase.table("finance_accounts").insert({"organization_id":actor.organization_id,"name":name,"account_type":body.account_type,"opening_balance":body.opening_balance}).execute().data[0]
     except Exception as exc: raise HTTPException(400,"Не удалось создать счёт. Возможно, название уже используется.") from exc
 
+@app.get("/api/finance/accounts/export")
+def finance_accounts_export(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    accounts=finance_accounts_list(actor)
+    return _excel_response("Счета",["ID","Название","Тип","Начальный остаток","Баланс"],[[x["id"],x["name"],"Наличные" if x["account_type"]=="cash" else "Банковский счёт",x["opening_balance"],x["balance"]] for x in accounts],"finance_accounts.xlsx")
+
 @app.get("/api/finance/movements")
 def finance_movements_list(date_from:str|None=None,date_to:str|None=None,offset:int=0,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
@@ -1890,12 +1896,13 @@ async def customers_import(file:UploadFile=File(...),actor:Actor=Depends(require
 @app.get("/api/finance/export")
 def finance_export(date_from:str|None=None,date_to:str|None=None,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
-    query=supabase.table("cash_movements").select("created_at,movement_type,amount,category,note").eq("organization_id",actor.organization_id).order("created_at",desc=True)
+    query=supabase.table("cash_movements").select("created_at,movement_type,amount,category,note,account_id").eq("organization_id",actor.organization_id).order("created_at",desc=True)
     if date_from: query=query.gte("created_at",date_from)
     if date_to: query=query.lte("created_at",date_to)
     movements=query.limit(10000).execute().data or []
-    rows=[[x["created_at"],"Доход" if x["movement_type"]=="income" else "Расход",x["amount"],x.get("category") or "",x.get("note") or ""] for x in movements]
-    return _excel_response("Транзакции",["Дата","Тип","Сумма","Категория","Комментарий"],rows,"finance.xlsx")
+    accounts={x["id"]:x["name"] for x in _all_rows("finance_accounts",actor.organization_id,"id,name")}
+    rows=[[x["created_at"],"Доход" if x["movement_type"]=="income" else "Расход",x["amount"],x.get("category") or "",x.get("note") or "",accounts.get(x.get("account_id"),"")] for x in movements]
+    return _excel_response("Транзакции",["Дата","Тип","Сумма","Категория","Комментарий","Счёт"],rows,"finance.xlsx")
 
 @app.post("/api/finance/import")
 async def finance_import(file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
