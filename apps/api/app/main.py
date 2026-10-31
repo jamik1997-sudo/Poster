@@ -1811,7 +1811,7 @@ STOCK_FILE_HEADERS=["Документ","Склад","Склад назначен
 
 @app.get("/api/stock/files/{section}/export")
 def stock_document_export(section:str,template:bool=False,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","storekeeper")
+    require_roles(actor,*(("owner","admin","manager","storekeeper","cashier","seller") if section=="inventory" else ("owner","admin","manager","storekeeper")))
     if section not in STOCK_FILE_SECTIONS: raise HTTPException(400,"Неизвестный вид документа")
     headers=list(STOCK_FILE_HEADERS)
     if section=="inventory": headers[7]="Фактический остаток"
@@ -1881,7 +1881,7 @@ def _stock_file_preview(section,headers,rows,products,warehouses,suppliers,defau
 
 @app.post("/api/stock/files/{section}/preview")
 async def stock_document_preview(section:str,file:UploadFile=File(...),warehouse_id:str|None=None,destination_warehouse_id:str|None=None,actor:Actor=Depends(require_actor)):
-    require_roles(actor,"owner","admin","manager","storekeeper")
+    require_roles(actor,*(("owner","admin","manager","storekeeper","cashier","seller") if section=="inventory" else ("owner","admin","manager","storekeeper")))
     headers,rows=await _read_excel_upload(file)
     return _stock_file_preview(section,headers,rows,
       [p for p in _all_rows("products",actor.organization_id,"id,name,unit,active") if p["active"]],
