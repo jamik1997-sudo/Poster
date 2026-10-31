@@ -82,3 +82,5 @@ html{scroll-behavior:smooth}button,select,summary{cursor:pointer}button{transiti
 @media print{.shell .drawerBackdrop{position:static;background:#fff}.shell .editorDrawer{width:100%;height:auto;box-shadow:none;border:0}}
 
 .shell .navGroup>div{padding:0;display:block;max-width:100%}.shell .sideNav{overflow-x:hidden}.shell .sidebar{overflow-x:hidden}
+
+.printedReceipt{display:none}.printedReceipt small{display:block}@media print{.pos .cart{display:none!important}.pos .printedReceipt{display:block!important;width:var(--receipt-width,80mm);max-width:100%;padding:4mm;color:#000;background:#fff;font:12px Arial}.printedReceipt h2,.printedReceipt h3{font-size:15px}.printedReceipt>div{border-bottom:1px dashed #aaa;padding:5px 0}.printedReceipt p{margin:5px 0}.pos .drawerBackdrop{display:none!important}}

@@ -1,7 +1,7 @@
 "use client";
 import {useState} from "react";
 import {apiUpload,apiBlob} from "@/lib/api";
-export type StockDraft={key:string;warehouse_id:string;destination_warehouse_id:string|null;supplier_id:string|null;note:string;lines:{product_id:string;name:string;quantity:number;unit_cost:number}[]};
+export type StockDraft={key:string;replace_id?:string;warehouse_id:string;destination_warehouse_id:string|null;supplier_id:string|null;note:string;lines:{product_id:string;name:string;quantity:number;unit_cost:number}[]};
 type Preview={documents:StockDraft[];row_count:number};
 export default function StockDocumentImport({org,section,warehouse,destination,onClose,onDraft}:{org:string;section:string;warehouse:string;destination:string;onClose:()=>void;onDraft:(draft:StockDraft)=>void}){
  const[data,setData]=useState<Preview|null>(null),[selected,setSelected]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState("");

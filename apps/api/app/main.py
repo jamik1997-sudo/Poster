@@ -594,6 +594,7 @@ class SaleLine(BaseModel):
     product_id:str
     quantity:float=Field(gt=0)
     discount:int=Field(default=0,ge=0)
+    modifier_ids:list[str]=Field(default_factory=list,max_length=50)
 class PaymentIn(BaseModel):
     method:str
     amount:int=Field(ge=0)
@@ -1239,12 +1240,15 @@ def certificate_redeem(certificate_id:str,body:CertificateRedeem,actor:Actor=Dep
 class RecipeItemIn(BaseModel):
     ingredient_id:str
     quantity:float=Field(gt=0,le=1000000)
+    net_quantity:float|None=Field(default=None,gt=0,le=1000000)
+    loss_percent:float=Field(default=0,ge=0,lt=100)
 class RecipeSave(BaseModel):
     organization_id:str
     items:list[RecipeItemIn]=Field(min_length=1,max_length=200)
+    yield_qty:float=Field(default=1,gt=0,le=1000000)
 @app.get("/api/recipes")
 def recipes(actor:Actor=Depends(require_actor)):
-    return supabase.table("recipes").select("id,product_id,products!inner(name,organization_id),recipe_items(id,ingredient_id,quantity,products!recipe_items_ingredient_id_fkey(name))").eq("products.organization_id",actor.organization_id).execute().data
+    return supabase.table("recipes").select("id,product_id,yield_qty,products!inner(name,organization_id),recipe_items(id,ingredient_id,quantity,net_quantity,loss_percent,products!recipe_items_ingredient_id_fkey(name))").eq("products.organization_id",actor.organization_id).execute().data
 @app.put("/api/recipes/{product_id}")
 def recipe_save(product_id:str,body:RecipeSave,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","storekeeper")
@@ -1254,7 +1258,9 @@ def recipe_save(product_id:str,body:RecipeSave,actor:Actor=Depends(require_actor
     if len(ids)!=len(set(ids)): raise HTTPException(400,"Ингредиенты не должны повторяться")
     allowed=supabase.table("products").select("id").eq("organization_id",actor.organization_id).in_("id",[product_id,*ids]).execute().data
     if len({x["id"] for x in allowed})!=len(set([product_id,*ids])): raise HTTPException(400,"Продукт или ингредиент не найден")
-    rid=supabase.rpc("save_recipe_atomic",{"p_org":actor.organization_id,"p_product":product_id,"p_items":[x.model_dump() for x in body.items],"p_actor":actor.user_id}).execute().data
+    try:
+        rid=supabase.rpc("save_recipe_details_atomic",{"p_org":actor.organization_id,"p_product":product_id,"p_items":[x.model_dump() for x in body.items],"p_yield":body.yield_qty,"p_actor":actor.user_id}).execute().data
+    except Exception as exc: raise HTTPException(400,"Не удалось сохранить техкарту: проверьте выход, брутто, нетто, потери и отсутствие циклов.") from exc
     return {"id":rid}
 
 class ModifierGroupIn(BaseModel):
@@ -1269,24 +1275,39 @@ def modifier_group(body:ModifierGroupIn,actor:Actor=Depends(require_actor)):
     if body.min_select<0 or body.max_select<body.min_select: raise HTTPException(400,"Неверные ограничения выбора")
     return supabase.table("modifier_groups").insert({"organization_id":actor.organization_id,"name":body.name,"required":body.required,"min_select":body.min_select,"max_select":body.max_select}).execute().data[0]
 class ModifierIn(BaseModel):
-    organization_id:str; group_id:str; name:str; price_delta:int=0
+    organization_id:str; group_id:str; name:str=Field(min_length=1,max_length=100); price_delta:int=0
+    ingredient_id:str|None=None
+    ingredient_quantity:float=Field(default=0,ge=0,le=1000000)
 @app.post("/api/modifiers",status_code=201)
 def modifier_create(body:ModifierIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     g=supabase.table("modifier_groups").select("id").eq("id",body.group_id).eq("organization_id",actor.organization_id).execute().data
     if not g: raise HTTPException(404)
-    return supabase.table("modifiers").insert({"group_id":body.group_id,"name":body.name,"price_delta":body.price_delta}).execute().data[0]
+    if not body.name.strip(): raise HTTPException(400,"Введите название")
+    if body.ingredient_id:
+        valid=supabase.table("products").select("id").eq("id",body.ingredient_id).eq("organization_id",actor.organization_id).in_("product_type",["ingredient","semi_finished"]).eq("active",True).execute().data
+        if not valid or body.ingredient_quantity<=0: raise HTTPException(400,"Проверьте ингредиент и количество")
+    return supabase.table("modifiers").insert({"group_id":body.group_id,"name":body.name.strip(),"price_delta":body.price_delta,"ingredient_id":body.ingredient_id,"ingredient_quantity":body.ingredient_quantity if body.ingredient_id else 0}).execute().data[0]
 
 class ModifierUpdate(BaseModel):
     organization_id:str; name:str|None=Field(default=None,min_length=1,max_length=100); price_delta:int|None=None; active:bool|None=None
+    ingredient_id:str|None=None
+    ingredient_quantity:float|None=Field(default=None,ge=0,le=1000000)
 @app.patch("/api/modifiers/{modifier_id}")
 def modifier_update(modifier_id:str,body:ModifierUpdate,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
-    valid=supabase.table("modifiers").select("id,modifier_groups!inner(organization_id)").eq("id",modifier_id).eq("modifier_groups.organization_id",actor.organization_id).execute().data
+    valid=supabase.table("modifiers").select("id,ingredient_id,ingredient_quantity,modifier_groups!inner(organization_id)").eq("id",modifier_id).eq("modifier_groups.organization_id",actor.organization_id).execute().data
     if not valid: raise HTTPException(404,"Модификатор не найден")
-    data=body.model_dump(exclude={"organization_id"},exclude_none=True)
+    data=body.model_dump(exclude={"organization_id"},exclude_unset=True)
+    if any(v is None for k,v in data.items() if k!="ingredient_id"): raise HTTPException(400,"Поле не может быть пустым")
+    ing=data.get("ingredient_id",valid[0].get("ingredient_id"))
+    qty=data.get("ingredient_quantity",valid[0].get("ingredient_quantity",0))
+    if ing:
+        allowed=supabase.table("products").select("id").eq("id",ing).eq("organization_id",actor.organization_id).in_("product_type",["ingredient","semi_finished"]).execute().data
+        if not allowed or qty<=0: raise HTTPException(400,"Проверьте состав модификатора")
+    else: data["ingredient_quantity"]=0
     if not data: raise HTTPException(400,"Нет изменений")
     return supabase.table("modifiers").update(data).eq("id",modifier_id).execute().data[0]
 
@@ -1333,6 +1354,38 @@ def cafe_setup(body:CafeSetup,actor:Actor=Depends(require_actor)):
     supabase.table("cafe_tables").insert(rows).execute()
     return hall
 
+@app.get("/api/pos/modifier-map")
+def pos_modifier_map(actor:Actor=Depends(require_actor)):
+    groups=supabase.table("modifier_groups").select("*,modifiers(*)").eq("organization_id",actor.organization_id).execute().data
+    links=supabase.table("product_modifier_groups").select("product_id,group_id,products!inner(organization_id)").eq("products.organization_id",actor.organization_id).execute().data
+    return {"groups":groups,"links":[{"product_id":x["product_id"],"group_id":x["group_id"]} for x in links]}
+
+class StockReplacementIn(BaseModel):
+    organization_id:str
+    warehouse_id:str
+    destination_warehouse_id:str|None=None
+    supplier_id:str|None=None
+    note:str|None=None
+    items:list[dict]=Field(min_length=1,max_length=500)
+@app.post("/api/stock/documents/{document_id}/replace")
+def stock_document_replace(document_id:str,body:StockReplacementIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    try:
+        return supabase.rpc("replace_stock_document",{"p_org":actor.organization_id,"p_document":document_id,"p_warehouse":body.warehouse_id,"p_destination":body.destination_warehouse_id,"p_supplier":body.supplier_id,"p_note":body.note,"p_items":body.items,"p_actor":actor.user_id}).execute().data
+    except Exception as exc: raise HTTPException(400,"Исправление не выполнено: проверьте остатки, строки и зависимые документы. Исходный документ не изменён.") from exc
+
+class StockCancelIn(BaseModel):
+    organization_id:str
+    reason:str=Field(min_length=1,max_length=500)
+@app.post("/api/stock/documents/{document_id}/cancel")
+def stock_document_cancel(document_id:str,body:StockCancelIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","storekeeper")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    try:
+        return supabase.rpc("cancel_stock_document",{"p_org":actor.organization_id,"p_document":document_id,"p_actor":actor.user_id,"p_reason":body.reason}).execute().data
+    except Exception as exc: raise HTTPException(400,"Отмена не выполнена. Проверьте остатки и зависимые документы; исходный документ сохранён.") from exc
+
 @app.get("/api/products/{product_id}/modifiers")
 def product_modifiers(product_id:str,actor:Actor=Depends(require_actor)):
     links=supabase.table("product_modifier_groups").select("group_id").eq("product_id",product_id).execute().data
@@ -1345,10 +1398,15 @@ class ProductModifierLink(BaseModel):
 @app.put("/api/products/{product_id}/modifier-groups")
 def product_modifier_link(product_id:str,body:ProductModifierLink,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    ids=list(set(body.group_ids))
+    if ids:
+        groups=supabase.table("modifier_groups").select("id").eq("organization_id",actor.organization_id).in_("id",ids).execute().data
+        if len(groups)!=len(ids): raise HTTPException(400,"Группа другой фирмы")
     p=supabase.table("products").select("id").eq("id",product_id).eq("organization_id",actor.organization_id).execute().data
     if not p: raise HTTPException(404)
     supabase.table("product_modifier_groups").delete().eq("product_id",product_id).execute()
-    if body.group_ids:supabase.table("product_modifier_groups").insert([{"product_id":product_id,"group_id":x} for x in body.group_ids]).execute()
+    if body.group_ids:supabase.table("product_modifier_groups").insert([{"product_id":product_id,"group_id":x} for x in ids]).execute()
     return {"ok":True}
 
 

@@ -1,4 +1,5 @@
 "use client";
+import PosModifierChooser,{type ModifierMap,type PosModifier} from "@/components/PosModifierChooser";
 import PosCashMovement from "@/components/PosCashMovement";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -58,6 +59,9 @@ export default function Pos() {
     [cashAmount, setCashAmount] = useState(0),
     [lastReceipt, setLastReceipt] = useState<number | null>(null),
     [tools, setTools] = useState(false);
+  const [modifierMap,setModifierMap]=useState<ModifierMap>({groups:[],links:[]}),[modifiersReady,setModifiersReady]=useState(false),[modifierTarget,setModifierTarget]=useState<Product|null>(null);
+  const [cartItems,setCartItems]=useState<Record<string,{product:Product;mods:PosModifier[]}>>({});
+  const [lastPaid,setLastPaid]=useState<{receipt_no:number;lines:{name:string;labels:string[];quantity:number;price:number}[];subtotal:number;discount:number;total:number;date:string;customer:string}|null>(null);
   const [categories,setCategories]=useState<{id:string;name:string}[]>([]);
   const [category,setCategory]=useState("");
   const [variantProduct,setVariantProduct]=useState<Product|null>(null);
@@ -66,10 +70,10 @@ export default function Pos() {
     if(!org||!navigator.onLine)return;
     if(Object.values(cart).some(n=>n>0)){setMessage("Завершите чек перед обновлением меню");return;}
     try{
-      const [p,c]=await Promise.all([api<Product[]>("/api/products",org),api<{id:string;name:string}[]>("/api/categories",org)]);
-      setProducts(p);setCategories(c);setVariantProduct(null);
+      const [p,c,m]=await Promise.all([api<Product[]>("/api/products",org),api<{id:string;name:string}[]>("/api/categories",org),api<ModifierMap>("/api/pos/modifier-map",org)]);
+      setProducts(p);setCategories(c);setModifierMap(m);setModifiersReady(true);setVariantProduct(null);
       const cached=await cacheGet<Record<string,unknown>>("pos:"+org);
-      if(cached)await cacheSet("pos:"+org,{...cached,products:p,categories:c});
+      if(cached)await cacheSet("pos:"+org,{...cached,products:p,categories:c,modifierMap:m});
       setMessage("Меню обновлено");
     }catch(e){setMessage(e instanceof Error?e.message:"Ошибка обновления меню");}
   }
@@ -94,16 +98,18 @@ export default function Pos() {
     getContext()
       .then(async (c) => {
         setOrg(c.organization_id);
-        const [p, s, cfg, clients, certs, cats] = await Promise.all([
+        const [p, s, cfg, clients, certs, cats, mods] = await Promise.all([
           api<Product[]>("/api/products", c.organization_id),
           api<Setup>("/api/setup", c.organization_id),
           api<ReceiptSettings>("/api/settings", c.organization_id),
           api<Customer[]>("/api/customers", c.organization_id),
           api<Certificate[]>("/api/certificates", c.organization_id),
           api<{id:string;name:string}[]>("/api/categories",c.organization_id),
+          api<ModifierMap>("/api/pos/modifier-map",c.organization_id),
         ]);
         setProducts(p);
         setCategories(cats);
+        setModifierMap(mods);setModifiersReady(true);
         setSetup(s);
         setReceipt(cfg.receipt);
         setCustomers(clients);
@@ -115,19 +121,20 @@ export default function Pos() {
           ),
         );
         localStorage.setItem("poster-last-org",c.organization_id);
-        await cacheSet("pos:"+c.organization_id,{products:p,setup:s,receipt:cfg.receipt,customers:clients,certificates:certs,categories:cats});
+        await cacheSet("pos:"+c.organization_id,{products:p,setup:s,receipt:cfg.receipt,customers:clients,certificates:certs,categories:cats,modifierMap:mods});
       })
-      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[];categories?:{id:string;name:string}[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setCategories(cached.categories||[]);setSetup(cached.setup);setReceipt(cached.receipt);setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
+      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[];categories?:{id:string;name:string}[];modifierMap?:ModifierMap}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setCategories(cached.categories||[]);setModifierMap(cached.modifierMap||{groups:[],links:[]});setModifiersReady(!!cached.modifierMap);setSetup(cached.setup);setReceipt(cached.receipt);setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
   }, [router]);
   const sellable=products.filter(p=>p.product_type==="product"||p.product_type==="dish");
   const variantsOf=(id:string)=>sellable.filter(v=>v.parent_product_id===id);
   const roots=sellable.filter(p=>!p.parent_product_id||!sellable.some(b=>b.id===p.parent_product_id));
   const list=roots.filter(p=>(!category||(p.category_id||"none")===category)&&[p,...variantsOf(p.id)].some(v=>v.name.toLowerCase().includes(q.toLowerCase())||(v.barcode||"").includes(q)));
   const visibleCategories=categories.filter(c=>roots.some(p=>p.category_id===c.id));
-  const subtotal = useMemo(
-    () => products.reduce((s, p) => s + (cart[p.id] || 0) * p.price, 0),
-    [products, cart],
-  );
+  const cartRows=useMemo(()=>Object.entries(cart).filter(([,n])=>n>0).flatMap(([key])=>{const item=cartItems[key];const p=item?.product||products.find(p=>p.id===key);if(!p)return [];const mods=item?.mods||[];return [{...p,id:key,product_id:p.id,price:p.price+mods.reduce((n,m)=>n+m.price_delta,0),modifier_ids:mods.map(m=>m.id),labels:mods.map(m=>m.name)}]}),[cart,cartItems,products]);
+  const subtotal=useMemo(()=>cartRows.reduce((n,p)=>n+(cart[p.id]||0)*p.price,0),[cartRows,cart]);
+  function groupsFor(p:Product){const ids=modifierMap.links.filter(l=>l.product_id===p.id||l.product_id===p.parent_product_id).map(l=>l.group_id);return modifierMap.groups.filter(g=>ids.includes(g.id))}
+  function addConfigured(p:Product,mods:PosModifier[]=[]){const key=p.id+":"+mods.map(m=>m.id).sort().join(",");setCartItems(v=>({...v,[key]:{product:p,mods}}));setCart(v=>({...v,[key]:(v[key]||0)+1}));setModifierTarget(null)}
+  function configure(p:Product){if(!modifiersReady){setMessage("Обновите меню для загрузки модификаторов");return}if(groupsFor(p).length)setModifierTarget(p);else addConfigured(p)}
   const discount = Math.min(
     subtotal,
     Math.round((subtotal * discountPercent) / 100),
@@ -160,9 +167,7 @@ export default function Pos() {
             }),
           },
         );
-      const lines = products
-        .filter((p) => cart[p.id])
-        .map((p) => ({ product_id: p.id, quantity: cart[p.id], discount: 0 }));
+      const lines = cartRows.map(p=>({product_id:p.product_id,quantity:cart[p.id],discount:0,modifier_ids:p.modifier_ids}));
       const payments =
         method === "mixed"
           ? [
@@ -198,7 +203,8 @@ export default function Pos() {
         ...init,
         headers: { "Idempotency-Key": crypto.randomUUID() },
       });
-      setCart({});
+      setLastPaid({receipt_no:sale.receipt_no,lines:cartRows.map(p=>({name:p.name,labels:p.labels,quantity:cart[p.id],price:p.price})),subtotal,discount,total,date:new Date().toLocaleString("ru-RU"),customer:customers.find(c=>c.id===customer)?.name||""});
+      setCart({});setCartItems({});
       setDiscountPercent(0);
       setCustomer("");
       setCertificate("");
@@ -271,7 +277,7 @@ export default function Pos() {
           {list.map((p) => (
             <button
               className="product"
-              onClick={() => variantsOf(p.id).length?setVariantProduct(p):change(p.id,1)}
+              onClick={() => variantsOf(p.id).length?setVariantProduct(p):configure(p)}
               key={p.id}
             >
               <span>▦</span>
@@ -285,8 +291,9 @@ export default function Pos() {
       {variantProduct&&<div className="drawerBackdrop" onKeyDown={e=>{if(e.key==="Escape")setVariantProduct(null)}} onMouseDown={e=>{if(e.target===e.currentTarget)setVariantProduct(null)}}><section role="dialog" aria-modal="true" aria-label={"Варианты "+variantProduct.name} style={{background:"white",padding:24,borderRadius:16,width:"min(480px, calc(100vw - 32px))",maxHeight:"85vh",overflowY:"auto",margin:"auto"}}>
         <div className="panelTitle"><h2>{variantProduct.name}</h2><button autoFocus aria-label="Закрыть" onClick={()=>setVariantProduct(null)}>×</button></div>
         <p>Выберите вариант</p>
-        {variantsOf(variantProduct.id).map(v=><button key={v.id} style={{display:"flex",justifyContent:"space-between",width:"100%",padding:16,marginTop:8}} onClick={()=>{change(v.id,1);setVariantProduct(null)}}><b>{v.variant_name||v.name}</b><span>{v.price.toLocaleString("ru-RU")} сум</span></button>)}
+        {variantsOf(variantProduct.id).map(v=><button key={v.id} style={{display:"flex",justifyContent:"space-between",width:"100%",padding:16,marginTop:8}} onClick={()=>{setVariantProduct(null);configure(v)}}><b>{v.variant_name||v.name}</b><span>{v.price.toLocaleString("ru-RU")} сум</span></button>)}
       </section></div>}
+      {modifierTarget&&<PosModifierChooser name={modifierTarget.name} price={modifierTarget.price} groups={groupsFor(modifierTarget)} onCancel={()=>setModifierTarget(null)} onConfirm={mods=>addConfigured(modifierTarget,mods)}/>}
       <aside className="cart">
         <div className="cartHead"><PosCashMovement/>
           <div>
@@ -297,12 +304,11 @@ export default function Pos() {
           <button onClick={sync}>⟳</button>
         </div>
         <div className="cartLines">
-          {products
-            .filter((p) => cart[p.id])
-            .map((p) => (
+          {cartRows.map((p) => (
               <div className="line" key={p.id}>
                 <div>
                   <b>{p.name}</b>
+                  {p.labels.length>0&&<small>{p.labels.join(", ")}</small>}
                   <small>{p.price.toLocaleString("ru-RU")} сум</small>
                 </div>
                 <div className="qty">
@@ -418,6 +424,7 @@ export default function Pos() {
           </button>
         </div>
       </aside>
+      {lastPaid&&<section className="printedReceipt"><h2>Чек №{lastPaid.receipt_no}</h2><p>{lastPaid.date}</p><p>{setup?.locations[0]?.name}</p>{lastPaid.customer&&<p>Клиент: {lastPaid.customer}</p>}{lastPaid.lines.map((l,i)=><div key={i}><b>{l.name}</b>{l.labels.length>0&&<small>{l.labels.join(", ")}</small>}<p>{l.quantity} × {l.price.toLocaleString("ru-RU")} = {(l.quantity*l.price).toLocaleString("ru-RU")} сум</p></div>)}<hr/><p>Сумма: {lastPaid.subtotal.toLocaleString("ru-RU")}</p><p>Скидка: {lastPaid.discount.toLocaleString("ru-RU")}</p><h3>Итого: {lastPaid.total.toLocaleString("ru-RU")} сум</h3><p>{receipt.footer}</p></section>}
     </main>
   );
 }
