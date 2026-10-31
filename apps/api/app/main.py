@@ -77,7 +77,7 @@ def download_backup(actor:Actor=Depends(require_actor)):
     direct_tables={
         "organization_limits":"*","organization_settings":"*","locations":"*","warehouses":"*",
         "categories":"*","products":"*","suppliers":"*","stock_docs":"*","stock_movements":"*",
-        "inventory_docs":"*","production_docs":"*","shifts":"*","cash_movements":"*","sales":"*","finance_categories":"*",
+        "inventory_docs":"*","production_docs":"*","shifts":"*","cash_movements":"*","sales":"*","finance_categories":"*","finance_accounts":"*",
         "customers":"*","gift_certificates":"*","customer_groups":"*","customer_group_members":"*","loyalty_programs":"*",
         "promotions":"*","promotion_exclusions":"*","halls":"*","orders":"*","kitchen_tickets":"*",
         "modifier_groups":"*","memberships":"*","payroll_entries":"*","job_roles":"*","registers":"*","register_devices":"*","service_catalog":"*",
@@ -129,7 +129,7 @@ def download_backup(actor:Actor=Depends(require_actor)):
     return Response(body,media_type="application/zip",headers={"Content-Disposition":f'attachment; filename="{filename}"',"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 
 _RESTORE_TABLE_ORDER=[
-    "locations","categories","suppliers","job_roles","customers","gift_certificates","customer_groups","loyalty_programs","finance_categories",
+    "locations","categories","suppliers","job_roles","customers","gift_certificates","customer_groups","loyalty_programs","finance_categories","finance_accounts",
     "promotions","service_catalog","warehouses","products","registers","register_devices","halls","modifier_groups",
     "memberships","payroll_entries","customer_group_members","promotion_exclusions","stock_docs","inventory_docs","production_docs",
     "shifts","sales","cafe_tables","orders","service_staff","appointments","stock_doc_items","inventory_items","stock_movements",
@@ -844,6 +844,7 @@ def finance_category_create(body:FinanceCategoryIn,actor:Actor=Depends(require_a
     return supabase.table("finance_categories").insert(body.model_dump()).execute().data[0]
 class CashMovementIn(BaseModel):
     organization_id:str; shift_id:str|None=None; movement_type:str; amount:int=Field(gt=0); category:str|None=None; note:str|None=Field(default=None,max_length=500)
+    account_id:str|None=None
 @app.post("/api/finance/movements",status_code=201)
 def finance_movement_create(body:CashMovementIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier","seller")
@@ -851,9 +852,49 @@ def finance_movement_create(body:CashMovementIn,actor:Actor=Depends(require_acto
     if body.category:
         categories=supabase.table("finance_categories").select("id,kind,show_on_pos").eq("organization_id",actor.organization_id).eq("name",body.category).eq("active",True).execute().data
         if not any(c["kind"]==body.movement_type and (actor.role not in ("cashier","seller") or c["show_on_pos"]) for c in categories): raise HTTPException(400,"Категория недоступна для этой операции")
+    if body.account_id:
+        valid=supabase.table("finance_accounts").select("id").eq("id",body.account_id).eq("organization_id",actor.organization_id).eq("active",True).execute().data
+        if not valid: raise HTTPException(400,"Счёт недоступен")
+    if body.shift_id:
+        valid=supabase.table("shifts").select("id").eq("id",body.shift_id).eq("organization_id",actor.organization_id).execute().data
+        if not valid: raise HTTPException(400,"Смена не найдена")
     values=body.model_dump(); values["created_by"]=actor.user_id
     return supabase.table("cash_movements").insert(values).execute().data[0]
 
+
+class FinanceAccountIn(BaseModel):
+    organization_id:str
+    name:str=Field(min_length=1,max_length=120)
+    account_type:str="cash"
+    opening_balance:int=0
+
+@app.get("/api/finance/accounts")
+def finance_accounts_list(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","seller")
+    accounts=_all_rows("finance_accounts",actor.organization_id,"id,name,account_type,opening_balance,active,created_at")
+    changes={}
+    for row in _all_rows("cash_movements",actor.organization_id,"account_id,movement_type,amount"):
+        key=row.get("account_id")
+        if key: changes[key]=changes.get(key,0)+(int(row["amount"]) if row["movement_type"]=="income" else -int(row["amount"]))
+    return [{**x,"balance":int(x["opening_balance"])+changes.get(x["id"],0)} for x in accounts]
+
+@app.post("/api/finance/accounts",status_code=201)
+def finance_account_create(body:FinanceAccountIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    name=body.name.strip()
+    if not name or body.account_type not in ("cash","bank"): raise HTTPException(400,"Проверьте название и тип счёта")
+    try:
+        return supabase.table("finance_accounts").insert({"organization_id":actor.organization_id,"name":name,"account_type":body.account_type,"opening_balance":body.opening_balance}).execute().data[0]
+    except Exception as exc: raise HTTPException(400,"Не удалось создать счёт. Возможно, название уже используется.") from exc
+
+@app.get("/api/finance/movements")
+def finance_movements_list(date_from:str|None=None,date_to:str|None=None,offset:int=0,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    query=supabase.table("cash_movements").select("id,movement_type,amount,category,note,account_id,created_at").eq("organization_id",actor.organization_id)
+    if date_from: query=query.gte("created_at",date_from+"T00:00:00+00:00")
+    if date_to: query=query.lte("created_at",date_to+"T23:59:59.999999+00:00")
+    return query.order("created_at",desc=True).range(max(0,offset),max(0,offset)+99).execute().data
 
 class HallIn(BaseModel):
     organization_id:str; location_id:str; name:str=Field(min_length=1,max_length=100)
