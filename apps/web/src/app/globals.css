@@ -80,3 +80,5 @@ html{scroll-behavior:smooth}button,select,summary{cursor:pointer}button{transiti
 .shell .editorDrawer h2{font-size:21px}
 @media(min-width:761px){.shell .sidebar{width:218px}.shell .content{margin-left:218px;width:calc(100% - 218px);padding:24px 28px}}
 @media print{.shell .drawerBackdrop{position:static;background:#fff}.shell .editorDrawer{width:100%;height:auto;box-shadow:none;border:0}}
+
+.shell .navGroup>div{padding:0;display:block;max-width:100%}.shell .sideNav{overflow-x:hidden}.shell .sidebar{overflow-x:hidden}
