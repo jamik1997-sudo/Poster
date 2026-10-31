@@ -676,6 +676,7 @@ def close_shift(shift_id:str,body:ShiftClose,actor:Actor=Depends(require_actor))
 class CategoryIn(BaseModel):
     organization_id:str
     name:str=Field(min_length=1,max_length=120)
+    category_type:str="product"
 
 @app.get("/api/categories")
 def categories(actor:Actor=Depends(require_actor)):
@@ -685,7 +686,10 @@ def categories(actor:Actor=Depends(require_actor)):
 def create_category(body:CategoryIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
-    return supabase.table("categories").insert({"organization_id":actor.organization_id,"name":body.name}).execute().data[0]
+    if body.category_type not in ("product","ingredient"): raise HTTPException(400,"Неверный тип категории")
+    name=body.name.strip()
+    if not name: raise HTTPException(400,"Введите название категории")
+    return supabase.table("categories").insert({"organization_id":actor.organization_id,"name":name,"category_type":body.category_type}).execute().data[0]
 
 class ProductUpdate(BaseModel):
     organization_id:str
@@ -2213,6 +2217,21 @@ async def menu_import_commit(section:str,file:UploadFile=File(...),actor:Actor=D
 @app.get("/api/menu/workshops")
 def menu_workshops(actor:Actor=Depends(require_actor)):
     return supabase.table("workshops").select("id,name,print_tickets").eq("organization_id",actor.organization_id).order("name").execute().data
+
+class WorkshopIn(BaseModel):
+    organization_id:str
+    name:str=Field(min_length=1,max_length=120)
+    print_tickets:bool=False
+
+@app.post("/api/menu/workshops",status_code=201)
+def create_menu_workshop(body:WorkshopIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    name=body.name.strip()
+    if not name: raise HTTPException(400,"Введите название цеха")
+    try:
+        return supabase.table("workshops").insert({"organization_id":actor.organization_id,"name":name,"print_tickets":body.print_tickets}).execute().data[0]
+    except Exception as exc: raise HTTPException(400,"Не удалось создать цех. Возможно, такое название уже используется.") from exc
 
 class PlatformClearBusinessData(BaseModel):
     confirmation:str=""
