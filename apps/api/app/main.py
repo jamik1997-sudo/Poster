@@ -1618,11 +1618,17 @@ class EmployeeCreate(BaseModel):
     full_name:str=Field(min_length=2,max_length=120)
     role:str
     location_ids:list[str]=Field(default_factory=list)
+    job_role_id:str|None=None
+
+def _validate_job_role(org:str,job_role_id:str|None,role:str):
+    if not job_role_id: return
+    jobs=supabase.table("job_roles").select("id,role_code,active").eq("organization_id",org).eq("id",job_role_id).limit(1).execute().data
+    if not jobs or not jobs[0]["active"] or jobs[0]["role_code"]!=role: raise HTTPException(400,"Должность недоступна или имеет другую базовую роль")
 
 @app.get("/api/employees")
 def employees(actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
-    rows=supabase.table("memberships").select("id,user_id,role,active,membership_locations(location_id)").eq("organization_id",actor.organization_id).execute().data
+    rows=supabase.table("memberships").select("id,user_id,role,active,job_role_id,membership_locations(location_id)").eq("organization_id",actor.organization_id).execute().data
     user_ids=[row["user_id"] for row in rows]
     profiles=supabase.table("profiles").select("id,full_name,phone").in_("id",user_ids).execute().data if user_ids else []
     by_user={profile["id"]:profile for profile in profiles}
@@ -1634,6 +1640,7 @@ def employee_create(body:EmployeeCreate,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     if body.role not in ("admin","manager","cashier","seller","waiter","storekeeper"): raise HTTPException(400,"Неверная роль")
+    _validate_job_role(actor.organization_id,body.job_role_id,body.role)
     limits=supabase.table("organization_limits").select("max_users").eq("organization_id",actor.organization_id).single().execute().data
     current=supabase.table("memberships").select("id",count="exact").eq("organization_id",actor.organization_id).eq("active",True).execute()
     if limits and (current.count or len(current.data))>=limits["max_users"]: raise HTTPException(409,"Достигнут лимит сотрудников")
@@ -1643,7 +1650,7 @@ def employee_create(body:EmployeeCreate,actor:Actor=Depends(require_actor)):
     try:
         created=supabase.auth.admin.create_user({"email":body.email.lower().strip(),"password":body.password,"email_confirm":True,"user_metadata":{"name":body.full_name}})
         if not created.user: raise RuntimeError("user not created")
-        membership=supabase.table("memberships").insert({"organization_id":actor.organization_id,"user_id":str(created.user.id),"role":body.role}).execute().data[0]
+        membership=supabase.table("memberships").insert({"organization_id":actor.organization_id,"user_id":str(created.user.id),"role":body.role,"job_role_id":body.job_role_id}).execute().data[0]
         supabase.table("profiles").upsert({"id":str(created.user.id),"full_name":body.full_name}).execute()
         if body.location_ids: supabase.table("membership_locations").insert([{"membership_id":membership["id"],"location_id":x} for x in body.location_ids]).execute()
         supabase.table("audit_logs").insert({"organization_id":actor.organization_id,"user_id":actor.user_id,"action":"employee.created","entity_type":"membership","entity_id":membership["id"],"details":{"role":body.role}}).execute()
@@ -1660,6 +1667,7 @@ class EmployeeUpdate(BaseModel):
     role:str|None=None
     active:bool|None=None
     location_ids:list[str]|None=None
+    job_role_id:str|None=None
 
 @app.patch("/api/employees/{membership_id}")
 def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(require_actor)):
@@ -1668,6 +1676,7 @@ def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(re
     rows=supabase.table("memberships").select("id,user_id,role").eq("id",membership_id).eq("organization_id",actor.organization_id).limit(1).execute().data
     if not rows: raise HTTPException(404,"Сотрудник не найден")
     if rows[0]["role"]=="owner": raise HTTPException(409,"Владельца нельзя изменить")
+    if "job_role_id" in body.model_fields_set: _validate_job_role(actor.organization_id,body.job_role_id,body.role or rows[0]["role"])
     if body.location_ids is not None:
         valid=supabase.table("locations").select("id").eq("organization_id",actor.organization_id).in_("id",body.location_ids).execute().data if body.location_ids else []
         if len(valid)!=len(set(body.location_ids)): raise HTTPException(400,"Неверный филиал")
@@ -1676,6 +1685,8 @@ def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(re
         if body.role not in ("admin","manager","cashier","seller","waiter","storekeeper"): raise HTTPException(400,"Неверная роль")
         changes["role"]=body.role
     if body.active is not None: changes["active"]=body.active
+    if "job_role_id" in body.model_fields_set: changes["job_role_id"]=body.job_role_id
+    elif body.role is not None and body.role!=rows[0]["role"]: changes["job_role_id"]=None
     if changes: supabase.table("memberships").update(changes).eq("id",membership_id).execute()
     if body.location_ids is not None:
         supabase.table("membership_locations").delete().eq("membership_id",membership_id).execute()
@@ -1695,7 +1706,12 @@ def access_session_revoke(session_id:str,actor:Actor=Depends(require_actor)):
     return {"ok":True}
 
 class JobRoleIn(BaseModel):
-    organization_id:str; name:str=Field(min_length=1,max_length=100); role_code:str; permissions:dict=Field(default_factory=dict)
+    organization_id:str; name:str=Field(min_length=1,max_length=100); role_code:str; permissions:dict[str,bool]=Field(default_factory=dict)
+
+def _validate_job_definition(body:JobRoleIn):
+    if body.role_code not in ("admin","manager","cashier","seller","waiter","storekeeper"): raise HTTPException(400,"Неверная базовая роль")
+    if not body.name.strip(): raise HTTPException(400,"Введите название должности")
+    if set(body.permissions)-{"sales","inventory","reports","customers","settings","finance"}: raise HTTPException(400,"Неизвестное разрешение")
 @app.get("/api/access/roles")
 def access_roles(actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
@@ -1704,8 +1720,21 @@ def access_roles(actor:Actor=Depends(require_actor)):
 def access_role_create(body:JobRoleIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
-    if body.role_code not in ("admin","manager","cashier","seller","waiter","storekeeper"): raise HTTPException(400,"Неверная базовая роль")
+    _validate_job_definition(body)
     return supabase.table("job_roles").insert(body.model_dump()).execute().data[0]
+
+@app.patch("/api/access/roles/{job_role_id}")
+def access_role_update(job_role_id:str,body:JobRoleIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    _validate_job_definition(body)
+    rows=supabase.table("job_roles").select("id,role_code").eq("id",job_role_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Должность не найдена")
+    if rows[0]["role_code"]!=body.role_code:
+        assigned=supabase.table("memberships").select("id").eq("organization_id",actor.organization_id).eq("job_role_id",job_role_id).limit(1).execute().data
+        if assigned: raise HTTPException(409,"Сначала измените должность назначенных сотрудников")
+    values=body.model_dump();values.pop("organization_id")
+    return supabase.table("job_roles").update(values).eq("id",job_role_id).eq("organization_id",actor.organization_id).execute().data[0]
 
 class RegisterIn(BaseModel):
     organization_id:str; location_id:str; name:str=Field(min_length=1,max_length=100); code:str=Field(min_length=2,max_length=40)

@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Request
 from .db import supabase
 
 @dataclass
@@ -18,9 +18,33 @@ def require_user(authorization: str | None = Header(default=None)) -> str:
     if not user: raise HTTPException(401,"Недействительная сессия")
     return str(user.id)
 
-def require_actor(organization_id: str, authorization: str | None = Header(default=None)) -> Actor:
+def route_capabilities(path: str, method: str) -> tuple[str, ...]:
+    """Custom jobs narrow the base role; they never grant a new base privilege."""
+    read=method in ("GET","HEAD","OPTIONS")
+    if path in ("/api/me","/api/organization"): return ()
+    if path=="/api/setup": return ("sales","inventory","reports","customers","finance","settings")
+    if read and path=="/api/settings": return ("sales","inventory","settings")
+    if path.startswith(("/api/pos/","/api/sales","/api/shifts","/api/cafe/","/api/kitchen")): return ("sales",)
+    if path.startswith("/api/customers"): return ("customers","sales") if read else ("customers",)
+    if path.startswith("/api/marketing"): return ("customers",)
+    if path.startswith(("/api/products","/api/categories","/api/modifiers")):
+        return ("sales","inventory") if read and not path.endswith("/export") else ("inventory",)
+    if path.startswith(("/api/stock","/api/inventory","/api/recipes","/api/production","/api/workshops","/api/suppliers","/api/warehouses")): return ("inventory",)
+    if path.startswith("/api/finance"): return ("finance",)
+    if path.startswith(("/api/reports","/api/statistics","/api/dashboard","/api/payroll")): return ("reports",)
+    if path.startswith(("/api/certificates","/api/services","/api/appointments")): return ("customers",)
+    return ("settings",)
+
+def enforce_job_permissions(path: str, method: str, role: str, job: dict | None):
+    if role=="owner" or job is None: return
+    if not job.get("active") or job.get("role_code")!=role: raise HTTPException(403,"Должность отключена или не соответствует базовой роли")
+    capabilities=route_capabilities(path.rstrip("/"),method)
+    if capabilities and not any(job.get("permissions",{}).get(c) is True for c in capabilities):
+        raise HTTPException(403,"Должность не разрешает это действие")
+
+def require_actor(organization_id: str, request: Request, authorization: str | None = Header(default=None)) -> Actor:
     user_id=require_user(authorization)
-    rows=supabase.table("memberships").select("role,active").eq("organization_id",organization_id).eq("user_id",user_id).eq("active",True).limit(1).execute().data
+    rows=supabase.table("memberships").select("role,active,job_role_id").eq("organization_id",organization_id).eq("user_id",user_id).eq("active",True).limit(1).execute().data
     if not rows: raise HTTPException(403,"Нет доступа к организации")
     org=supabase.table("organizations").select("subscription_status,trial_ends_at,subscription_ends_at").eq("id",organization_id).limit(1).execute().data
     if not org: raise HTTPException(404,"Организация не найдена")
@@ -31,7 +55,12 @@ def require_actor(organization_id: str, authorization: str | None = Header(defau
     deadline=state.get("trial_ends_at") if state["subscription_status"]=="trial" else state.get("subscription_ends_at")
     if deadline and datetime.fromisoformat(deadline.replace("Z","+00:00"))<datetime.now(timezone.utc):
         raise HTTPException(402,"Срок подписки истёк")
+    if rows[0].get("job_role_id"):
+        jobs=supabase.table("job_roles").select("active,role_code,permissions").eq("id",rows[0]["job_role_id"]).eq("organization_id",organization_id).limit(1).execute().data
+        if not jobs: raise HTTPException(403,"Должность не найдена")
+        enforce_job_permissions(request.url.path,request.method,rows[0]["role"],jobs[0])
     return Actor(user_id,organization_id,rows[0]["role"])
 
 def require_roles(actor: Actor,*roles: str):
     if actor.role not in roles: raise HTTPException(403,"Недостаточно прав")
+
