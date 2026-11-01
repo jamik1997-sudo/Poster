@@ -16,6 +16,7 @@ type Product = {
   product_type?: string;
 };
 type Customer = { id: string; name: string; phone?: string | null };
+type LoyaltyQuote={enabled:boolean;discount:number;cashback_percent:number;balance:number;max_payment_percent:number};
 type Certificate = {
   id: string;
   code: string;
@@ -30,6 +31,7 @@ type Setup = {
 };
 type ReceiptSettings = {
   receipt: {
+    header?:string;address?:string;phone?:string;wifi_name?:string;wifi_password?:string;logo_url?:string;show_customer?:boolean;
     paper_width: number;
     show_logo: boolean;
     footer: string;
@@ -61,9 +63,10 @@ export default function Pos() {
     [tools, setTools] = useState(false);
   const [modifierMap,setModifierMap]=useState<ModifierMap>({groups:[],links:[]}),[modifiersReady,setModifiersReady]=useState(false),[modifierTarget,setModifierTarget]=useState<Product|null>(null);
   const [cartItems,setCartItems]=useState<Record<string,{product:Product;mods:PosModifier[]}>>({});
-  const [lastPaid,setLastPaid]=useState<{receipt_no:number;lines:{name:string;labels:string[];quantity:number;price:number}[];subtotal:number;discount:number;total:number;date:string;customer:string}|null>(null);
+  const [lastPaid,setLastPaid]=useState<{receipt_no:number;lines:{name:string;labels:string[];quantity:number;price:number}[];subtotal:number;discount:number;total:number;bonus:number;date:string;customer:string}|null>(null);
   const [categories,setCategories]=useState<{id:string;name:string}[]>([]);
   const [category,setCategory]=useState("");
+  const [loyalty,setLoyalty]=useState<(LoyaltyQuote&{customer:string;subtotal:number})|null>(null),[bonusAmount,setBonusAmount]=useState(0),[loyaltyError,setLoyaltyError]=useState("");
   const [variantProduct,setVariantProduct]=useState<Product|null>(null);
   const router = useRouter();
   async function refreshCatalog(){
@@ -135,15 +138,26 @@ export default function Pos() {
   function groupsFor(p:Product){const ids=modifierMap.links.filter(l=>l.product_id===p.id||l.product_id===p.parent_product_id).map(l=>l.group_id);return modifierMap.groups.filter(g=>ids.includes(g.id))}
   function addConfigured(p:Product,mods:PosModifier[]=[]){const key=p.id+":"+mods.map(m=>m.id).sort().join(",");setCartItems(v=>({...v,[key]:{product:p,mods}}));setCart(v=>({...v,[key]:(v[key]||0)+1}));setModifierTarget(null)}
   function configure(p:Product){if(!modifiersReady){setMessage("Обновите меню для загрузки модификаторов");return}if(groupsFor(p).length)setModifierTarget(p);else addConfigured(p)}
-  const discount = Math.min(
-    subtotal,
-    Math.round((subtotal * discountPercent) / 100),
-  );
-  const total = subtotal - discount;
+  useEffect(()=>{
+    let current=true;setLoyalty(null);setLoyaltyError("");
+    if(!org||!customer)return;
+    api<LoyaltyQuote>("/api/pos/loyalty-quote?customer_id="+encodeURIComponent(customer)+"&subtotal="+Math.round(subtotal),org)
+      .then(q=>{if(current)setLoyalty({...q,customer,subtotal})})
+      .catch(e=>{if(current)setLoyaltyError(e instanceof Error?e.message:"Не удалось рассчитать бонусы")});
+    return()=>{current=false};
+  },[org,customer,subtotal]);
+  const quote=loyalty?.customer===customer&&loyalty?.subtotal===subtotal?loyalty:null;
+  const discount=Math.min(subtotal,Math.max(Math.round(subtotal*discountPercent/100),quote?.discount||0));
+  const total=subtotal-discount;
+  const maxBonus=quote?.enabled&&method!=="other"?Math.min(quote.balance,Math.floor(total*quote.max_payment_percent/100)):0;
+  const bonusUsed=Math.max(0,Math.min(Math.floor(bonusAmount),maxBonus));
+  const moneyDue=total-bonusUsed;
+  const loyaltyPending=!!customer&&!quote;
   const change = (id: string, d: number) =>
     setCart((c) => ({ ...c, [id]: Math.max(0, (c[id] || 0) + d) }));
   async function pay() {
-    if (!setup || !org || !total) return;
+    if (!setup || !org || !subtotal || loyaltyPending) return;
+    if(customer&&!navigator.onLine){setMessage("Для расчёта лояльности подключитесь к интернету");return;}
     setBusy(true);
     setMessage("");
     try {
@@ -171,10 +185,11 @@ export default function Pos() {
       const payments =
         method === "mixed"
           ? [
-              { method: "cash", amount: Math.min(total, cashAmount) },
-              { method: "card", amount: Math.max(0, total - cashAmount) },
+              { method: "cash", amount: Math.min(moneyDue, Math.max(0,cashAmount)) },
+              { method: "card", amount: Math.max(0, moneyDue - Math.max(0,cashAmount)) },
             ].filter((x) => x.amount > 0)
-          : [{ method, amount: total }];
+          : [{ method, amount: moneyDue }];
+      if(bonusUsed>0)payments.push({method:"bonus",amount:bonusUsed});
       if (method === "other" && !certificate)
         throw new Error("Выберите сертификат");
       const init = {
@@ -203,10 +218,10 @@ export default function Pos() {
         ...init,
         headers: { "Idempotency-Key": crypto.randomUUID() },
       });
-      setLastPaid({receipt_no:sale.receipt_no,lines:cartRows.map(p=>({name:p.name,labels:p.labels,quantity:cart[p.id],price:p.price})),subtotal,discount,total,date:new Date().toLocaleString("ru-RU"),customer:customers.find(c=>c.id===customer)?.name||""});
+      setLastPaid({receipt_no:sale.receipt_no,lines:cartRows.map(p=>({name:p.name,labels:p.labels,quantity:cart[p.id],price:p.price})),subtotal,discount,total,bonus:bonusUsed,date:new Date().toLocaleString("ru-RU"),customer:customers.find(c=>c.id===customer)?.name||""});
       setCart({});setCartItems({});
       setDiscountPercent(0);
-      setCustomer("");
+      setCustomer("");setBonusAmount(0);setLoyalty(null);
       setCertificate("");
       setLastReceipt(sale.receipt_no);
       setMessage("Чек №" + sale.receipt_no + " успешно оплачен");
@@ -343,7 +358,7 @@ export default function Pos() {
               Клиент
               <select
                 value={customer}
-                onChange={(e) => setCustomer(e.target.value)}
+                onChange={(e) => {setCustomer(e.target.value);setBonusAmount(0)}}
               >
                 <option value="">Без клиента</option>
                 {customers.map((x) => (
@@ -380,13 +395,16 @@ export default function Pos() {
                 <option value="other">Сертификат</option>
               </select>
             </label>
+            {customer&&quote?.enabled&&<label>Оплата бонусами (доступно {quote.balance.toLocaleString("ru-RU")}, до {quote.max_payment_percent}%)<input type="number" min="0" max={maxBonus} step="1" value={bonusUsed} disabled={method==="other"} onChange={e=>setBonusAmount(+e.target.value)}/></label>}
+            {loyaltyError&&<p role="alert">{loyaltyError}</p>}
+            {loyaltyPending&&!loyaltyError&&<p role="status">Расчёт лояльности…</p>}
             {method === "mixed" && (
               <label>
                 Наличными
                 <input
                   type="number"
                   min="0"
-                  max={total}
+                  max={moneyDue}
                   value={cashAmount}
                   onChange={(e) => setCashAmount(+e.target.value)}
                 />
@@ -417,14 +435,16 @@ export default function Pos() {
               Итого <b>{total.toLocaleString("ru-RU")} сум</b>
             </strong>
           </div>
+          {bonusUsed>0&&<p>Бонусами: {bonusUsed.toLocaleString("ru-RU")} сум · Деньгами: {moneyDue.toLocaleString("ru-RU")} сум</p>}
           <p className="receiptFooter">{receipt.footer}</p>
-          <button className="pay" disabled={!total || busy} onClick={pay}>
+          <button className="pay" disabled={!subtotal || busy || loyaltyPending} onClick={pay}>
             {busy ? "Проведение..." : "Оплатить"}{" "}
-            <b>{total.toLocaleString("ru-RU")} сум</b>
+            <b>{moneyDue.toLocaleString("ru-RU")} сум</b>
           </button>
         </div>
       </aside>
-      {lastPaid&&<section className="printedReceipt"><h2>Чек №{lastPaid.receipt_no}</h2><p>{lastPaid.date}</p><p>{setup?.locations[0]?.name}</p>{lastPaid.customer&&<p>Клиент: {lastPaid.customer}</p>}{lastPaid.lines.map((l,i)=><div key={i}><b>{l.name}</b>{l.labels.length>0&&<small>{l.labels.join(", ")}</small>}<p>{l.quantity} × {l.price.toLocaleString("ru-RU")} = {(l.quantity*l.price).toLocaleString("ru-RU")} сум</p></div>)}<hr/><p>Сумма: {lastPaid.subtotal.toLocaleString("ru-RU")}</p><p>Скидка: {lastPaid.discount.toLocaleString("ru-RU")}</p><h3>Итого: {lastPaid.total.toLocaleString("ru-RU")} сум</h3><p>{receipt.footer}</p></section>}
+      {lastPaid&&<section className="printedReceipt">{receipt.show_logo&&receipt.logo_url&&<img src={receipt.logo_url} alt="Логотип" style={{maxWidth:"100%",maxHeight:80}}/>}{receipt.header&&<h2>{receipt.header}</h2>}<h2>Чек №{lastPaid.receipt_no}</h2><p>{lastPaid.date}</p><p>{setup?.locations[0]?.name}</p>{receipt.address&&<p>{receipt.address}</p>}{receipt.phone&&<p>{receipt.phone}</p>}{receipt.show_customer!==false&&lastPaid.customer&&<p>Клиент: {lastPaid.customer}</p>}{lastPaid.lines.map((l,i)=><div key={i}><b>{l.name}</b>{l.labels.length>0&&<small>{l.labels.join(", ")}</small>}<p>{l.quantity} × {l.price.toLocaleString("ru-RU")} = {(l.quantity*l.price).toLocaleString("ru-RU")} сум</p></div>)}<hr/><p>Сумма: {lastPaid.subtotal.toLocaleString("ru-RU")}</p><p>Скидка: {lastPaid.discount.toLocaleString("ru-RU")}</p><h3>Итого: {lastPaid.total.toLocaleString("ru-RU")} сум</h3>{lastPaid.bonus>0&&<p>Бонусами: {lastPaid.bonus.toLocaleString("ru-RU")} · Деньгами: {(lastPaid.total-lastPaid.bonus).toLocaleString("ru-RU")}</p>}<p>{receipt.footer}</p>{receipt.wifi_name&&<p>Wi-Fi: {receipt.wifi_name}{receipt.wifi_password&&<> · Пароль: {receipt.wifi_password}</>}</p>}</section>}
     </main>
   );
 }
+

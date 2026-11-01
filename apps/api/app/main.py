@@ -78,7 +78,7 @@ def download_backup(actor:Actor=Depends(require_actor)):
         "organization_limits":"*","organization_settings":"*","locations":"*","warehouses":"*",
         "categories":"*","products":"*","suppliers":"*","stock_docs":"*","stock_movements":"*",
         "inventory_docs":"*","production_docs":"*","shifts":"*","cash_movements":"*","sales":"*","finance_categories":"*","finance_accounts":"*",
-        "customers":"*","gift_certificates":"*","customer_groups":"*","customer_group_members":"*","loyalty_programs":"*",
+        "loyalty_settings":"*","customers":"*","gift_certificates":"*","customer_groups":"*","customer_group_members":"*","loyalty_programs":"*",
         "promotions":"*","promotion_exclusions":"*","halls":"*","orders":"*","kitchen_tickets":"*",
         "modifier_groups":"*","memberships":"*","payroll_entries":"*","job_roles":"*","registers":"*","register_devices":"*","service_catalog":"*",
         "service_staff":"*","appointments":"*","data_imports":"*","audit_logs":"*",
@@ -129,7 +129,7 @@ def download_backup(actor:Actor=Depends(require_actor)):
     return Response(body,media_type="application/zip",headers={"Content-Disposition":f'attachment; filename="{filename}"',"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 
 _RESTORE_TABLE_ORDER=[
-    "locations","categories","suppliers","job_roles","customers","gift_certificates","customer_groups","loyalty_programs","finance_categories","finance_accounts",
+    "loyalty_settings","locations","categories","suppliers","job_roles","customers","gift_certificates","customer_groups","loyalty_programs","finance_categories","finance_accounts",
     "promotions","service_catalog","warehouses","products","registers","register_devices","halls","modifier_groups",
     "memberships","payroll_entries","customer_group_members","promotion_exclusions","stock_docs","inventory_docs","production_docs",
     "shifts","sales","cafe_tables","orders","service_staff","appointments","stock_doc_items","inventory_items","stock_movements",
@@ -389,7 +389,7 @@ class CustomerIn(BaseModel):
 def customer_create(body:CustomerIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
-    return supabase.table("customers").insert(body.model_dump(exclude_none=True)).execute().data[0]
+    return supabase.rpc("customer_create_with_loyalty",{"p_org":actor.organization_id,"p_name":body.name,"p_phone":body.phone,"p_birthday":body.birthday,"p_actor":actor.user_id}).execute().data
 
 class CustomerUpdate(BaseModel):
     organization_id:str
@@ -422,6 +422,7 @@ def marketing(actor:Actor=Depends(require_actor)):
 
 class CustomerGroupIn(BaseModel):
     organization_id:str; name:str=Field(min_length=1,max_length=120); min_spend:int=Field(default=0,ge=0); discount_percent:float=Field(default=0,ge=0,le=100)
+    cashback_percent:float=Field(default=0,ge=0,le=100)
 @app.post("/api/marketing/groups",status_code=201)
 def marketing_group_create(body:CustomerGroupIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
@@ -448,6 +449,33 @@ def marketing_program_create(body:LoyaltyIn,actor:Actor=Depends(require_actor)):
     if body.program_type not in ("discount","cashback"): raise HTTPException(400,"Неверный тип программы")
     return supabase.table("loyalty_programs").insert(body.model_dump()).execute().data[0]
 
+class LoyaltySettingsIn(BaseModel):
+    organization_id:str
+    enabled:bool=False
+    max_payment_percent:float=Field(default=50,ge=0,le=100)
+    welcome_bonus:int=Field(default=0,ge=0,le=1000000000)
+    automatic_groups:bool=False
+
+@app.get("/api/marketing/loyalty-settings")
+def loyalty_settings(actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    rows=supabase.table("loyalty_settings").select("*").eq("organization_id",actor.organization_id).execute().data
+    return rows[0] if rows else LoyaltySettingsIn(organization_id=actor.organization_id).model_dump()
+
+@app.put("/api/marketing/loyalty-settings")
+def loyalty_settings_save(body:LoyaltySettingsIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    return supabase.table("loyalty_settings").upsert(body.model_dump()).execute().data[0]
+
+@app.get("/api/pos/loyalty-quote")
+def loyalty_quote(customer_id:str,subtotal:int=0,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
+    if subtotal<0 or subtotal>1000000000000: raise HTTPException(400,"Неверная сумма")
+    customer=supabase.table("customers").select("id").eq("organization_id",actor.organization_id).eq("id",customer_id).execute().data
+    if not customer: raise HTTPException(404,"Клиент не найден")
+    return supabase.rpc("loyalty_quote",{"p_org":actor.organization_id,"p_customer":customer_id,"p_subtotal":subtotal}).execute().data
+
 class PromotionIn(BaseModel):
     organization_id:str; name:str=Field(min_length=1,max_length=160); discount_percent:float=Field(gt=0,le=100); starts_at:str|None=None; ends_at:str|None=None
 @app.post("/api/marketing/promotions",status_code=201)
@@ -473,6 +501,7 @@ class MarketingStatusIn(BaseModel):
     name:str|None=Field(default=None,min_length=1,max_length=120)
     min_spend:int|None=Field(default=None,ge=0)
     discount_percent:float|None=Field(default=None,ge=0,le=100)
+    cashback_percent:float|None=Field(default=None,ge=0,le=100)
     program_type:str|None=None
     value:float|None=Field(default=None,gt=0,le=100)
     min_order:int|None=Field(default=None,ge=0)
@@ -486,7 +515,7 @@ def marketing_status(entity:str,entity_id:str,body:MarketingStatusIn,actor:Actor
     table={"groups":"customer_groups","programs":"loyalty_programs","promotions":"promotions"}.get(entity)
     if not table: raise HTTPException(404)
     values=body.model_dump(exclude_unset=True);values.pop("organization_id",None)
-    allowed={"groups":{"active","name","min_spend","discount_percent"},"programs":{"active","name","program_type","value","min_order"},"promotions":{"active","name","discount_percent","starts_at","ends_at"}}[entity]
+    allowed={"groups":{"active","name","min_spend","discount_percent","cashback_percent"},"programs":{"active","name","program_type","value","min_order"},"promotions":{"active","name","discount_percent","starts_at","ends_at"}}[entity]
     if not values or set(values)-allowed: raise HTTPException(400,"Неверные поля записи")
     if any(v is None for k,v in values.items() if k not in ("starts_at","ends_at")): raise HTTPException(400,"Обязательное поле не заполнено")
     if "name" in values:
@@ -543,6 +572,13 @@ class DeliverySettings(BaseModel):
 class SecuritySettings(BaseModel):
     require_manager_pin_for_refund:bool=True; idle_timeout_minutes:int=Field(default=30,ge=1,le=1440); require_strong_password:bool=True
 class ReceiptSettings(BaseModel):
+    header:str=Field(default="",max_length=160)
+    address:str=Field(default="",max_length=300)
+    phone:str=Field(default="",max_length=60)
+    wifi_name:str=Field(default="",max_length=100)
+    wifi_password:str=Field(default="",max_length=100)
+    logo_url:str=Field(default="",max_length=2000)
+    show_customer:bool=True
     paper_width:int=80; show_logo:bool=True; footer:str=Field(default="Спасибо за покупку!",max_length=300); print_automatically:bool=True
 class OrganizationSettingsIn(BaseModel):
     organization_id:str
@@ -555,6 +591,7 @@ def organization_settings_save(body:OrganizationSettingsIn,actor:Actor=Depends(r
     require_roles(actor,"owner","admin")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     if body.orders.default_source not in ("pos","web","delivery"): raise HTTPException(400,"Неверный источник заказа")
+    if body.receipt.logo_url and not body.receipt.logo_url.startswith("https://"): raise HTTPException(400,"Логотип должен иметь HTTPS-адрес")
     if body.receipt.paper_width not in (58,80): raise HTTPException(400,"Поддерживается чек 58 или 80 мм")
     from datetime import datetime,timezone
     values=body.model_dump(); values.pop("organization_id"); values["organization_id"]=actor.organization_id; values["updated_at"]=datetime.now(timezone.utc).isoformat()
@@ -1385,6 +1422,14 @@ def stock_document_cancel(document_id:str,body:StockCancelIn,actor:Actor=Depends
     try:
         return supabase.rpc("cancel_stock_document",{"p_org":actor.organization_id,"p_document":document_id,"p_actor":actor.user_id,"p_reason":body.reason}).execute().data
     except Exception as exc: raise HTTPException(400,"Отмена не выполнена. Проверьте остатки и зависимые документы; исходный документ сохранён.") from exc
+
+@app.post("/api/stock/inventory/{inventory_id}/cancel")
+def inventory_cancel(inventory_id:str,body:StockCancelIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    try:
+        return supabase.rpc("cancel_inventory_atomic",{"p_org":actor.organization_id,"p_inventory":inventory_id,"p_reason":body.reason,"p_actor":actor.user_id}).execute().data
+    except Exception as exc: raise HTTPException(400,"Отмена не выполнена. Проверьте последующие инвентаризации и остатки. Исходный документ сохранён.") from exc
 
 @app.get("/api/products/{product_id}/modifiers")
 def product_modifiers(product_id:str,actor:Actor=Depends(require_actor)):
@@ -2580,3 +2625,4 @@ def finance_pay_supply(body:SupplyPaymentIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     return _finance_rpc("finance_pay_supply_atomic",{"p_org":actor.organization_id,"p_document":body.document_id,"p_account":body.account_id,"p_amount":body.amount,"p_note":body.note,"p_actor":actor.user_id})
+
