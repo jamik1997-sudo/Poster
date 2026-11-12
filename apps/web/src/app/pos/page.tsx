@@ -10,6 +10,7 @@ type Product = {
   name: string;
   price: number;
   barcode?: string | null;
+  image_url?: string | null;
   parent_product_id?: string | null;
   variant_name?: string | null;
   category_id?: string | null;
@@ -295,7 +296,7 @@ export default function Pos() {
               onClick={() => variantsOf(p.id).length?setVariantProduct(p):configure(p)}
               key={p.id}
             >
-              <span>▦</span>
+              {p.image_url?<img src={p.image_url} alt="" loading="lazy" style={{width:"100%",height:90,objectFit:"cover",borderRadius:8}} onError={e=>{e.currentTarget.hidden=true}}/>:<span>▦</span>}
               <b>{p.name}</b>
               <small>{variantsOf(p.id).length?"от "+Math.min(...variantsOf(p.id).map(v=>v.price)).toLocaleString("ru-RU"):p.price.toLocaleString("ru-RU")} сум</small>
               {variantsOf(p.id).length>0&&<small>Выбрать вариант</small>}

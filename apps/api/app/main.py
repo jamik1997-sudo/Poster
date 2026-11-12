@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from .config import settings
 from .db import supabase
 from .auth import Actor, require_actor, require_roles, require_user
+from .product_photos import MAX_BYTES, sign_photos, update_photo
 
 app=FastAPI(title="Poster POS API",version="1.0.0")
 app.add_middleware(CORSMiddleware,allow_origins=settings.origins,allow_credentials=True,allow_methods=["*"],allow_headers=["*"],expose_headers=["Content-Disposition"])
@@ -231,7 +232,18 @@ def restore_backup(file:UploadFile=File(...),actor:Actor=Depends(require_actor))
 
 @app.get("/api/products")
 def products(actor:Actor=Depends(require_actor)):
-    return supabase.table("products").select("id,name,price,cost,barcode,unit,active,category_id,product_type,parent_product_id,variant_name").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
+    rows=supabase.table("products").select("id,name,price,cost,barcode,unit,active,category_id,product_type,parent_product_id,variant_name,image_url").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
+    return sign_photos(supabase,rows,actor.organization_id)
+
+@app.post("/api/products/{product_id}/photo")
+def product_photo_upload(product_id:str,file:UploadFile=File(...),actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    return update_photo(supabase,actor.organization_id,product_id,file.file.read(MAX_BYTES+1))
+
+@app.delete("/api/products/{product_id}/photo")
+def product_photo_delete(product_id:str,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    return update_photo(supabase,actor.organization_id,product_id,None)
 
 class ProductIn(BaseModel):
     organization_id:str
