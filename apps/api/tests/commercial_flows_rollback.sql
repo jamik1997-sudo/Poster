@@ -1,0 +1,57 @@
+do $$
+declare org uuid;actor uuid;invited uuid;loc uuid;other_loc uuid;wh uuid;workshop uuid;product uuid;excluded uuid;variant uuid;sid uuid;customer uuid;result jsonb;token_hash text:=repeat('a',64);rejected boolean:=false;mid uuid;
+begin
+ select user_id into actor from memberships where active and role='owner' limit 1;
+ insert into organizations(name) values('Commercial feature rollback verification') returning id into org;
+ insert into memberships(organization_id,user_id,role) values(org,actor,'owner') returning id into mid;
+ insert into locations(organization_id,name) values(org,'Allowed') returning id into loc;
+ insert into locations(organization_id,name) values(org,'Other') returning id into other_loc;
+ insert into warehouses(organization_id,location_id,name) values(org,loc,'Allowed') returning id into wh;
+ insert into workshops(organization_id,name) values(org,'Kitchen') returning id into workshop;
+ insert into organization_settings(organization_id,receipt) values(org,'{"seller_tax_id":"TEST-RECEIPT-SNAPSHOT"}');
+ product:=(public.save_product_catalog_atomic(org,null,jsonb_build_object('name','Weighted','price',10000,'is_weighted',true,'tax_rate',12,'workshop_id',workshop))->>'id')::uuid;
+ update products set track_stock=false where id=product;
+ assert (select is_weighted and workshop_id=workshop and tax_rate=12 from products where id=product),'Product options saved';
+ variant:=(public.save_product_catalog_atomic(org,null,jsonb_build_object('parent_product_id',product,'variant_name','Large','price',12000))->>'id')::uuid;
+ assert (select is_weighted and workshop_id=workshop and tax_rate=12 from products where id=variant),'Variant inherits options';
+ -- Sell the variant, because roots with variants are intentionally unavailable.
+ update products set active=false where id=variant;
+ excluded:=(public.save_product_catalog_atomic(org,null,'{"name":"No discounts","price":5000,"exclude_discounts":true}')->>'id')::uuid;
+ update products set track_stock=false where id=excluded;
+ customer:=(public.customer_create_with_loyalty(org,'Customer',null,null,actor)->>'id')::uuid;
+ sid:=public.create_sale_atomic(org,loc,wh,null,customer,500,jsonb_build_array(jsonb_build_object('product_id',product,'quantity',0.5),jsonb_build_object('product_id',excluded,'quantity',1)),'[{"method":"cash","amount":9500}]',actor);
+ assert (select total=9500 from sales where id=sid),'Weighted sale total';
+ assert (select bill_discount=500 and tax_amount=482 and tax_rate=12 from sale_items where sale_id=sid and product_id=product),'Tax and discount allocation';
+ assert (select bill_discount=0 from sale_items where sale_id=sid and product_id=excluded),'Excluded product receives no discount';
+ assert (select receipt_metadata->'settings'->>'seller_tax_id'='TEST-RECEIPT-SNAPSHOT' from sales where id=sid),'Receipt metadata snapshot';
+ update products set tax_rate=0 where id=product;
+ assert (select tax_rate=12 from sale_items where sale_id=sid and product_id=product),'Historical tax retained';
+ result:=public.sales_summary_scoped(org,now()-interval '1 day',now()+interval '1 day',array[other_loc]);
+ assert (result->>'revenue')::bigint=0,'Other branch cannot contribute to report';
+ result:=public.sales_summary_scoped(org,now()-interval '1 day',now()+interval '1 day',array[loc]);
+ assert (result->>'revenue')::bigint=9500,'Allowed branch report';
+ perform public.customers_bulk_atomic(org,array[customer],'archive',null,actor);
+ assert (select not active from customers where id=customer),'Customer archived';
+ begin perform public.customers_bulk_atomic(org,array[gen_random_uuid()],'archive',null,actor);
+ exception when others then rejected:=true;end;
+ assert rejected,'Foreign customer bulk operation rejected';
+ perform public.customers_bulk_atomic(org,array[customer],'restore',null,actor);
+ assert (select active from customers where id=customer),'Customer restored';
+ perform private.set_employee_pin(org,mid,'123456',actor);
+ for i in 1..5 loop result:=private.unlock_pos(org,mid,'111111',token_hash);end loop;
+ result:=private.unlock_pos(org,mid,'123456',token_hash);
+ assert result->>'error'='locked','PIN brute force lockout';
+ perform private.set_employee_pin(org,mid,'654321',actor);
+ result:=private.unlock_pos(org,mid,'654321',token_hash);
+ assert result->>'user_id'=actor::text,'Correct PIN creates session';
+ assert private.pos_session_identity(token_hash)->>'organization_id'=org::text,'PIN session organization binding';
+ perform private.revoke_pos_session(token_hash);
+ assert private.pos_session_identity(token_hash) is null,'PIN session revocation';
+ select id into invited from auth.users where id<>actor limit 1;
+ if invited is not null then
+  insert into employee_invites(organization_id,email,role,location_ids,token_hash,expires_at,invited_by) values(org,'test-invite@example.invalid','cashier',array[loc],'test-invitation-hash',now()+interval '1 day',actor);
+  mid:=private.accept_employee_invitation(org,'test-invitation-hash',invited,'test-invite@example.invalid');
+  assert exists(select 1 from membership_locations where membership_id=mid and location_id=loc),'Invitation applies branch access';
+ end if;
+end $$;
+select 'commercial flows verified with rollback' as result;

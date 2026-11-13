@@ -1,4 +1,5 @@
 "use client";
+import {clearPosSession} from "@/lib/posSession";
 import Link from "next/link";
 import {FormEvent,useState} from "react";
 import {useRouter} from "next/navigation";
@@ -15,7 +16,7 @@ export default function Login(){
     setError(code==="email_not_confirmed"?"Email пока не подтверждён. Обратитесь к администратору.":code==="invalid_credentials"?"Неверный email или пароль. Используйте email аккаунта, а не название фирмы.":code==="over_request_rate_limit"?"Слишком много попыток. Подождите немного и повторите.":"Не удалось войти. Повторите попытку позже.");
     return;
    }
-   router.replace("/dashboard");
+   clearPosSession();router.replace("/dashboard");
   }catch{setError("Нет связи с сервером. Проверьте подключение и повторите.")}
   finally{setLoading(false)}
  }
@@ -26,6 +27,7 @@ export default function Login(){
  {error&&<div className="loginError" role="alert">{error}</div>}
  <button className="primary" disabled={loading}>{loading?"Вход...":"Войти"}</button>
  <div className="loginSwitch"><Link href="/reset-password">Забыли пароль?</Link></div>
- <div className="loginSwitch">Первый запуск? <Link href="/register">Создать аккаунт владельца</Link></div>
+ <div className="loginSwitch"><Link href="/pos-login">Войти в кассу по PIN</Link></div><div className="loginSwitch">Первый запуск? <Link href="/register">Создать аккаунт владельца</Link></div>
  </form></main>
 }
+

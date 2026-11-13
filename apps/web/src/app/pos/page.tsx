@@ -1,4 +1,7 @@
 "use client";
+import ReceiptPreview from "@/components/ReceiptPreview";
+import{supabase}from"@/lib/supabase";
+import{getPosSession,clearPosSession}from"@/lib/posSession";
 import PosModifierChooser,{type ModifierMap,type PosModifier} from "@/components/PosModifierChooser";
 import PosCashMovement from "@/components/PosCashMovement";
 import { useEffect, useMemo, useState } from "react";
@@ -11,6 +14,7 @@ type Product = {
   price: number;
   barcode?: string | null;
   image_url?: string | null;
+  is_weighted?:boolean;exclude_discounts?:boolean;tax_rate?:number;tax_name?:string;
   parent_product_id?: string | null;
   variant_name?: string | null;
   category_id?: string | null;
@@ -40,6 +44,7 @@ type ReceiptSettings = {
   };
 };
 export default function Pos() {
+  const[printSaleId,setPrintSaleId]=useState(""),[lastSaleId,setLastSaleId]=useState(""),[weightProduct,setWeightProduct]=useState<Product|null>(null),[weight,setWeight]=useState("1");
   const [products, setProducts] = useState<Product[]>([]),
     [customers, setCustomers] = useState<Customer[]>([]),
     [certificates, setCertificates] = useState<Certificate[]>([]),
@@ -135,20 +140,22 @@ export default function Pos() {
   const list=roots.filter(p=>(!category||(p.category_id||"none")===category)&&[p,...variantsOf(p.id)].some(v=>v.name.toLowerCase().includes(q.toLowerCase())||(v.barcode||"").includes(q)));
   const visibleCategories=categories.filter(c=>roots.some(p=>p.category_id===c.id));
   const cartRows=useMemo(()=>Object.entries(cart).filter(([,n])=>n>0).flatMap(([key])=>{const item=cartItems[key];const p=item?.product||products.find(p=>p.id===key);if(!p)return [];const mods=item?.mods||[];return [{...p,id:key,product_id:p.id,price:p.price+mods.reduce((n,m)=>n+m.price_delta,0),modifier_ids:mods.map(m=>m.id),labels:mods.map(m=>m.name)}]}),[cart,cartItems,products]);
-  const subtotal=useMemo(()=>cartRows.reduce((n,p)=>n+(cart[p.id]||0)*p.price,0),[cartRows,cart]);
+  const subtotal=useMemo(()=>cartRows.reduce((n,p)=>n+Math.round((cart[p.id]||0)*p.price),0),[cartRows,cart]);
   function groupsFor(p:Product){const ids=modifierMap.links.filter(l=>l.product_id===p.id||l.product_id===p.parent_product_id).map(l=>l.group_id);return modifierMap.groups.filter(g=>ids.includes(g.id))}
-  function addConfigured(p:Product,mods:PosModifier[]=[]){const key=p.id+":"+mods.map(m=>m.id).sort().join(",");setCartItems(v=>({...v,[key]:{product:p,mods}}));setCart(v=>({...v,[key]:(v[key]||0)+1}));setModifierTarget(null)}
-  function configure(p:Product){if(!modifiersReady){setMessage("Обновите меню для загрузки модификаторов");return}if(groupsFor(p).length)setModifierTarget(p);else addConfigured(p)}
+  function addConfigured(p:Product,mods:PosModifier[]=[],amount=1){const key=p.id+":"+mods.map(m=>m.id).sort().join(",");setCartItems(v=>({...v,[key]:{product:p,mods}}));setCart(v=>({...v,[key]:(v[key]||0)+amount}));setModifierTarget(null)}
+  function chooseProduct(p:Product){if(p.is_weighted){setWeightProduct(p);setWeight("1")}else configure(p)}
+  function configure(p:Product){if(!modifiersReady){setMessage("Обновите меню для загрузки модификаторов");return}if(groupsFor(p).length)setModifierTarget(p);else {addConfigured(p,[],p.is_weighted?+weight:1);setWeightProduct(null)}}
+  const discountableSubtotal=cartRows.reduce((n,p)=>n+(p.exclude_discounts?0:Math.round((cart[p.id]||0)*p.price)),0);
   useEffect(()=>{
     let current=true;setLoyalty(null);setLoyaltyError("");
     if(!org||!customer)return;
-    api<LoyaltyQuote>("/api/pos/loyalty-quote?customer_id="+encodeURIComponent(customer)+"&subtotal="+Math.round(subtotal),org)
+    api<LoyaltyQuote>("/api/pos/loyalty-quote?customer_id="+encodeURIComponent(customer)+"&subtotal="+Math.round(discountableSubtotal),org)
       .then(q=>{if(current)setLoyalty({...q,customer,subtotal})})
       .catch(e=>{if(current)setLoyaltyError(e instanceof Error?e.message:"Не удалось рассчитать бонусы")});
     return()=>{current=false};
-  },[org,customer,subtotal]);
+  },[org,customer,subtotal,discountableSubtotal]);
   const quote=loyalty?.customer===customer&&loyalty?.subtotal===subtotal?loyalty:null;
-  const discount=Math.min(subtotal,Math.max(Math.round(subtotal*discountPercent/100),quote?.discount||0));
+  const discount=Math.min(discountableSubtotal,Math.max(Math.round(discountableSubtotal*discountPercent/100),quote?.discount||0));
   const total=subtotal-discount;
   const maxBonus=quote?.enabled&&method!=="other"?Math.min(quote.balance,Math.floor(total*quote.max_payment_percent/100)):0;
   const bonusUsed=Math.max(0,Math.min(Math.floor(bonusAmount),maxBonus));
@@ -215,7 +222,7 @@ export default function Pos() {
         );
         return;
       }
-      const sale = await api<{ receipt_no: number }>("/api/sales", org, {
+      const sale = await api<{ id:string;receipt_no: number }>("/api/sales", org, {
         ...init,
         headers: { "Idempotency-Key": crypto.randomUUID() },
       });
@@ -224,9 +231,9 @@ export default function Pos() {
       setDiscountPercent(0);
       setCustomer("");setBonusAmount(0);setLoyalty(null);
       setCertificate("");
-      setLastReceipt(sale.receipt_no);
+      setLastSaleId(sale.id);setLastReceipt(sale.receipt_no);
       setMessage("Чек №" + sale.receipt_no + " успешно оплачен");
-      if (receipt.print_automatically) setTimeout(() => window.print(), 150);
+      if (receipt.print_automatically) setPrintSaleId(sale.id);
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Ошибка оплаты");
     } finally {
@@ -244,7 +251,7 @@ export default function Pos() {
         <div className="posTop">
           <div>
             <b className="posLogo">P</b>
-            <strong>Касса</strong>
+            <strong>Касса</strong><button onClick={async()=>{try{const staff=await api("/api/pos/staff",org);localStorage.setItem("poster-pos-staff",JSON.stringify({org,staff}));if(getPosSession())await api("/api/pos/session/logout",org,{method:"POST"});clearPosSession();await supabase.auth.signOut({scope:"local"});router.push("/pos-login")}catch(e){setMessage(e instanceof Error?e.message:"Не удалось заблокировать кассу")}}}>Сменить сотрудника / PIN</button>
           </div>
           <input
             autoFocus
@@ -293,7 +300,7 @@ export default function Pos() {
           {list.map((p) => (
             <button
               className="product"
-              onClick={() => variantsOf(p.id).length?setVariantProduct(p):configure(p)}
+              onClick={() => variantsOf(p.id).length?setVariantProduct(p):chooseProduct(p)}
               key={p.id}
             >
               {p.image_url?<img src={p.image_url} alt="" loading="lazy" style={{width:"100%",height:90,objectFit:"cover",borderRadius:8}} onError={e=>{e.currentTarget.hidden=true}}/>:<span>▦</span>}
@@ -307,7 +314,7 @@ export default function Pos() {
       {variantProduct&&<div className="drawerBackdrop" onKeyDown={e=>{if(e.key==="Escape")setVariantProduct(null)}} onMouseDown={e=>{if(e.target===e.currentTarget)setVariantProduct(null)}}><section role="dialog" aria-modal="true" aria-label={"Варианты "+variantProduct.name} style={{background:"white",padding:24,borderRadius:16,width:"min(480px, calc(100vw - 32px))",maxHeight:"85vh",overflowY:"auto",margin:"auto"}}>
         <div className="panelTitle"><h2>{variantProduct.name}</h2><button autoFocus aria-label="Закрыть" onClick={()=>setVariantProduct(null)}>×</button></div>
         <p>Выберите вариант</p>
-        {variantsOf(variantProduct.id).map(v=><button key={v.id} style={{display:"flex",justifyContent:"space-between",width:"100%",padding:16,marginTop:8}} onClick={()=>{setVariantProduct(null);configure(v)}}><b>{v.variant_name||v.name}</b><span>{v.price.toLocaleString("ru-RU")} сум</span></button>)}
+        {variantsOf(variantProduct.id).map(v=><button key={v.id} style={{display:"flex",justifyContent:"space-between",width:"100%",padding:16,marginTop:8}} onClick={()=>{setVariantProduct(null);chooseProduct(v)}}><b>{v.variant_name||v.name}</b><span>{v.price.toLocaleString("ru-RU")} сум</span></button>)}
       </section></div>}
       {modifierTarget&&<PosModifierChooser name={modifierTarget.name} price={modifierTarget.price} groups={groupsFor(modifierTarget)} onCancel={()=>setModifierTarget(null)} onConfirm={mods=>addConfigured(modifierTarget,mods)}/>}
       <aside className="cart">
@@ -350,7 +357,7 @@ export default function Pos() {
             <p>
               {message}
               {lastReceipt && (
-                <button onClick={() => window.print()}> Печать</button>
+                <button onClick={() => setPrintSaleId(lastSaleId)}> Печать</button>
               )}
             </p>
           )}
@@ -444,7 +451,9 @@ export default function Pos() {
           </button>
         </div>
       </aside>
-      {lastPaid&&<section className="printedReceipt">{receipt.show_logo&&receipt.logo_url&&<img src={receipt.logo_url} alt="Логотип" style={{maxWidth:"100%",maxHeight:80}}/>}{receipt.header&&<h2>{receipt.header}</h2>}<h2>Чек №{lastPaid.receipt_no}</h2><p>{lastPaid.date}</p><p>{setup?.locations[0]?.name}</p>{receipt.address&&<p>{receipt.address}</p>}{receipt.phone&&<p>{receipt.phone}</p>}{receipt.show_customer!==false&&lastPaid.customer&&<p>Клиент: {lastPaid.customer}</p>}{lastPaid.lines.map((l,i)=><div key={i}><b>{l.name}</b>{l.labels.length>0&&<small>{l.labels.join(", ")}</small>}<p>{l.quantity} × {l.price.toLocaleString("ru-RU")} = {(l.quantity*l.price).toLocaleString("ru-RU")} сум</p></div>)}<hr/><p>Сумма: {lastPaid.subtotal.toLocaleString("ru-RU")}</p><p>Скидка: {lastPaid.discount.toLocaleString("ru-RU")}</p><h3>Итого: {lastPaid.total.toLocaleString("ru-RU")} сум</h3>{lastPaid.bonus>0&&<p>Бонусами: {lastPaid.bonus.toLocaleString("ru-RU")} · Деньгами: {(lastPaid.total-lastPaid.bonus).toLocaleString("ru-RU")}</p>}<p>{receipt.footer}</p>{receipt.wifi_name&&<p>Wi-Fi: {receipt.wifi_name}{receipt.wifi_password&&<> · Пароль: {receipt.wifi_password}</>}</p>}</section>}
+      {printSaleId&&<ReceiptPreview org={org} saleId={printSaleId} original autoPrint={receipt.print_automatically} onClose={()=>setPrintSaleId("")}/>}
+      {weightProduct&&<div className="drawerBackdrop"><section className="editorDrawer formGrid" role="dialog" aria-modal="true" aria-label="Вес товара"><h2>{weightProduct.name}</h2><label>Количество<input autoFocus type="number" min=".001" max="1000000" step=".001" value={weight} onChange={e=>setWeight(e.target.value)}/></label><button className="primary" disabled={!Number.isFinite(+weight)||+weight<=0||+weight>1000000} onClick={()=>{const p=weightProduct;setWeightProduct(null);configure(p)}}>Добавить</button><button onClick={()=>setWeightProduct(null)}>Отмена</button></section></div>}
+
     </main>
   );
 }
