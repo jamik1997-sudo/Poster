@@ -102,3 +102,9 @@
 
 Не копировать идентификационные данные, логотипы, содержимое рабочих документов или секреты эталонного аккаунта в тестовые данные. Бизнес-данные клиентов не изменялись для визуальной сверки.
 
+
+## 2026-11-13 — staff, products, customers and receipts
+
+Implemented: PIN login (6–8 digits, five failed attempts lock for 15 minutes, 12-hour revocable POS session), invitation links with email verification and branch assignment, API branch filters, weighted quantities, discount exclusions, workshop and tax settings, combined variant editor, customer purchase history and bulk archive/group actions, historical receipt metadata and grouped taxes with reprint audit. SendPulse and AI Assistant now have connection/action screens; actual provider calls require customer-supplied credentials and have not been tested against paid external accounts.
+
+Validation: 44 Python tests, TypeScript/build for 48 pages, database commercial flows with rollback (tax allocation, discount exclusion, historical metadata, branch reports, bulk customers, PIN lockout/revocation and invitation acceptance). Live API OpenAPI contains the new routes. Hardware/fiscal device compatibility, offline end-to-end scenarios and complete browser parity are still unverified. Branch-limited employees cannot open firm-wide finance, payroll, historical statistics or access settings without branch attribution.
