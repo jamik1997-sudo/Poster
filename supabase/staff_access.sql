@@ -49,7 +49,7 @@ end $$;
 create or replace function private.pos_session_identity(p_hash text) returns jsonb language sql stable security invoker set search_path=public as $$
  select jsonb_build_object('user_id',m.user_id,'organization_id',m.organization_id,'membership_id',m.id) from private.pos_sessions s join memberships m on m.id=s.membership_id where s.token_hash=p_hash and s.expires_at>now() and m.active;
 $$;
-create or replace function private.revoke_pos_session(p_hash text) returns boolean language plpgsql security invoker as $$
+create or replace function private.revoke_pos_session(p_hash text) returns boolean language plpgsql security invoker set search_path=public as $$
 begin delete from private.pos_sessions where token_hash=p_hash;return true;end $$;
 
 create or replace function private.pos_staff(p_org uuid) returns jsonb language sql stable security invoker set search_path=public as $$

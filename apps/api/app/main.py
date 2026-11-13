@@ -1923,7 +1923,8 @@ def access_integration_save(body:IntegrationIn,actor:Actor=Depends(require_actor
     from .provider_integrations import validate_provider
     validate_provider(body.provider,body.settings,body.enabled)
     values=body.model_dump(); values["updated_at"]=datetime.now(timezone.utc).isoformat()
-    return db.table("integrations").upsert(values,on_conflict="organization_id,provider").execute().data[0]
+    row=db.table("integrations").upsert(values,on_conflict="organization_id,provider").execute().data[0]
+    return {key:row.get(key) for key in ("id","provider","account_label","enabled","created_at","updated_at")}
 
 @app.post("/api/access/integrations/{integration_id}/test")
 def access_integration_test(integration_id:str,actor:Actor=Depends(require_actor)):
