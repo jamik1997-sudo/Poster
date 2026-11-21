@@ -269,6 +269,17 @@ class ProductIn(BaseModel):
     parent_product_id:str|None=None
     variant_name:str|None=Field(default=None,min_length=1,max_length=100)
 
+class ProductVariantBundleIn(BaseModel):
+    name:str=Field(min_length=1,max_length=100)
+    price:int=Field(default=0,ge=0)
+    cost:int=Field(default=0,ge=0)
+    barcode:str|None=None
+
+class ProductBundleIn(BaseModel):
+    organization_id:str
+    product:ProductIn
+    variants:list[ProductVariantBundleIn]=Field(default_factory=list,max_length=100)
+
 def _save_catalog_product(organization_id:str,product_id:str|None,values:dict):
     for key in ("name","price","cost","unit","product_type","active","variant_name","is_weighted","exclude_discounts","tax_rate","tax_name"):
         if key in values and values[key] is None:
@@ -288,6 +299,23 @@ def create_product(body:ProductIn,actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin","manager")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
     return _save_catalog_product(actor.organization_id,None,body.model_dump(exclude_none=True))
+
+@app.post("/api/products/bundle",status_code=201)
+def create_product_bundle(body:ProductBundleIn,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id or body.product.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    names=[x.name.strip().lower() for x in body.variants]
+    if len(names)!=len(set(names)): raise HTTPException(400,"Названия модификаций не должны повторяться")
+    product=body.product.model_dump(exclude_none=True); product.pop("organization_id",None)
+    variants=[{"name":x.name.strip(),"variant_name":x.name.strip(),"price":x.price,"cost":x.cost,"barcode":x.barcode} for x in body.variants]
+    try:
+        return supabase.rpc("create_product_bundle_atomic",{"p_org":actor.organization_id,"p_values":product,"p_variants":variants}).execute().data
+    except Exception as exc:
+        message=str(getattr(exc,"message",""))
+        allowed=("Неверные данные товара","Неверные модификации товара","Слишком много модификаций","Неверный тип позиции","Неверная единица измерения","Категория не принадлежит фирме","Неверный основной товар","Название варианта должно содержать от 1 до 100 символов","Такой вариант уже существует","Название должно содержать от 1 до 200 символов","Цех не принадлежит фирме")
+        if message in allowed: raise HTTPException(400,message) from exc
+        if str(getattr(exc,"code",""))=="23505": raise HTTPException(400,"Такой штрихкод уже используется") from exc
+        raise HTTPException(400,"Не удалось сохранить товар и модификации") from exc
 
 @app.get("/api/stock")
 def stock(actor:Actor=Depends(require_actor)):
