@@ -5,7 +5,9 @@ begin
 if p_section not in ('supply','moving','waste','inventory') then raise exception 'Неверный раздел'; end if;
 if p_section='inventory' then
  with filtered as (
- select d.*,w.name warehouse_name from inventory_docs d join warehouses w on w.id=d.warehouse_id and w.organization_id=p_org
+ select d.*,w.name warehouse_name,creator.full_name created_by_name,reviewer.full_name reviewed_by_name from inventory_docs d join warehouses w on w.id=d.warehouse_id and w.organization_id=p_org
+ left join profiles creator on creator.id=d.created_by
+ left join profiles reviewer on reviewer.id=d.reviewed_by
  where d.organization_id=p_org and (p_warehouse is null or d.warehouse_id=p_warehouse)
  and (p_from is null or d.created_at>=p_from) and (p_to is null or d.created_at<p_to)
  and (coalesce(p_status,'')='' or d.status=p_status)
@@ -13,8 +15,10 @@ if p_section='inventory' then
  or exists(select 1 from inventory_items i join products p on p.id=i.product_id where i.inventory_id=d.id and p.organization_id=p_org and p.name ilike '%'||p_search||'%'))
  ), page as(select * from filtered order by created_at desc,id desc limit 50 offset greatest(0,p_offset))
  select jsonb_build_object('total',(select count(*) from filtered),'rows',coalesce((select jsonb_agg(jsonb_build_object(
- 'id',d.id,'created_at',d.created_at,'status',d.status,'warehouse_id',d.warehouse_id,'warehouse_name',d.warehouse_name,'note',d.note,'rejection_reason',d.rejection_reason,
- 'items',coalesce((select jsonb_agg(jsonb_build_object('product_id',i.product_id,'name',p.name,'unit',p.unit,'expected_qty',i.expected_qty,'quantity',i.actual_qty,'unit_cost',0)) from inventory_items i join products p on p.id=i.product_id and p.organization_id=p_org where i.inventory_id=d.id),'[]'::jsonb)) order by d.created_at desc,d.id desc) from page d),'[]'::jsonb)) into result;
+ 'id',d.id,'created_at',d.created_at,'submitted_at',d.submitted_at,'reviewed_at',d.reviewed_at,'cancelled_at',d.cancelled_at,
+ 'status',d.status,'warehouse_id',d.warehouse_id,'warehouse_name',d.warehouse_name,'note',d.note,'rejection_reason',d.rejection_reason,'cancellation_reason',d.cancellation_reason,
+ 'created_by_name',d.created_by_name,'reviewed_by_name',d.reviewed_by_name,
+ 'items',coalesce((select jsonb_agg(jsonb_build_object('product_id',i.product_id,'name',p.name,'unit',p.unit,'expected_qty',i.expected_qty,'quantity',i.actual_qty,'unit_cost',p.cost) order by p.name) from inventory_items i join products p on p.id=i.product_id and p.organization_id=p_org where i.inventory_id=d.id),'[]'::jsonb)) order by d.created_at desc,d.id desc) from page d),'[]'::jsonb)) into result;
 else
  dtype:=case p_section when 'supply' then 'receipt' when 'moving' then 'transfer' else 'writeoff' end;
  with filtered as (
