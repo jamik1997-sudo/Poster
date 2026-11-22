@@ -74,7 +74,8 @@ export default function Pos() {
   const [cartItems,setCartItems]=useState<Record<string,{product:Product;mods:PosModifier[]}>>({});
   const [lastPaid,setLastPaid]=useState<{receipt_no:number;lines:{name:string;labels:string[];quantity:number;price:number}[];subtotal:number;discount:number;total:number;bonus:number;date:string;customer:string}|null>(null);
   const [categories,setCategories]=useState<{id:string;name:string}[]>([]);
-  const [category,setCategory]=useState("");
+  const [category,setCategory]=useState("home");
+  const [workspace,setWorkspace]=useState<{title:string;src:string}|null>(null);
   const [loyalty,setLoyalty]=useState<(LoyaltyQuote&{customer:string;subtotal:number})|null>(null),[bonusAmount,setBonusAmount]=useState(0),[loyaltyError,setLoyaltyError]=useState("");
   const [variantProduct,setVariantProduct]=useState<Product|null>(null);
   const router = useRouter();
@@ -145,7 +146,8 @@ export default function Pos() {
   useEffect(()=>{if(!enabledMethods.includes(method))setMethod(enabledMethods[0]||"cash")},[enabledMethods,method]);
   const variantsOf=(id:string)=>sellable.filter(v=>v.parent_product_id===id);
   const roots=sellable.filter(p=>!p.parent_product_id||!sellable.some(b=>b.id===p.parent_product_id));
-  const list=roots.filter(p=>(!category||(p.category_id||"none")===category)&&[p,...variantsOf(p.id)].some(v=>v.name.toLowerCase().includes(q.toLowerCase())||(v.barcode||"").includes(q)));
+  const matchesSearch=(p:Product)=>[p,...variantsOf(p.id)].some(v=>v.name.toLowerCase().includes(q.toLowerCase())||(v.barcode||"").includes(q));
+  const list=q?roots.filter(matchesSearch):category==="home"?[]:roots.filter(p=>(p.category_id||"none")===category);
   const visibleCategories=categories.filter(c=>roots.some(p=>p.category_id===c.id));
   const cartRows=useMemo(()=>Object.entries(cart).filter(([,n])=>n>0).flatMap(([key])=>{const item=cartItems[key];const p=item?.product||products.find(p=>p.id===key);if(!p)return [];const mods=item?.mods||[];return [{...p,id:key,product_id:p.id,price:p.price+mods.reduce((n,m)=>n+m.price_delta,0),modifier_ids:mods.map(m=>m.id),labels:mods.map(m=>m.name)}]}),[cart,cartItems,products]);
   const subtotal=useMemo(()=>cartRows.reduce((n,p)=>n+Math.round((cart[p.id]||0)*p.price),0),[cartRows,cart]);
@@ -272,15 +274,15 @@ export default function Pos() {
         </div>
         {tools && (
           <div className="posTools">
-            <button onClick={() => router.push("/cafe/orders")}>Заказы</button>
-            <button onClick={() => router.push("/cafe/tables")}>
+            <button onClick={() => {setWorkspace({title:"Заказы",src:"/cafe/orders"});setTools(false)}}>Заказы</button>
+            <button onClick={() => {setWorkspace({title:"Карта зала",src:"/cafe/tables"});setTools(false)}}>
               Карта зала
             </button>
-            <button onClick={() => router.push("/sales")}>Архив чеков</button>
-            <button onClick={() => router.push("/inventory?tab=inventory")}>
+            <button onClick={() => {setWorkspace({title:"Архив чеков",src:"/sales"});setTools(false)}}>Архив чеков</button>
+            <button onClick={() => {setWorkspace({title:"Инвентаризация",src:"/inventory?tab=inventory"});setTools(false)}}>
               Инвентаризация
             </button>
-            <button onClick={() => router.push("/inventory?tab=supply")}>
+            <button onClick={() => {setWorkspace({title:"Поставка",src:"/inventory?tab=supply"});setTools(false)}}>
               Поставка
             </button>
             <button
@@ -290,21 +292,22 @@ export default function Pos() {
             >
               Открыть денежный ящик
             </button>
-            <button onClick={() => router.push("/reports?view=shifts")}>
+            <button onClick={() => {setWorkspace({title:"Отчёт по смене",src:"/reports?view=shifts"});setTools(false)}}>
               Отчёт по смене
             </button>
-            <button onClick={() => router.push("/dashboard")}>
+            <button onClick={() => {setWorkspace({title:"Управление заведением",src:"/dashboard"});setTools(false)}}>
               Админ-панель
             </button>
           </div>
         )}
         <div className="cats">
-          <button className={!category?"active":""} onClick={()=>setCategory("")}>Все товары</button>
+          <button className={category==="home"?"active":""} onClick={()=>{setCategory("home");setQ("")}}>Главный экран</button>
           {visibleCategories.map(c=><button key={c.id} className={category===c.id?"active":""} onClick={()=>setCategory(c.id)}>{c.name}</button>)}
           {roots.some(p=>!p.category_id)&&<button className={category==="none"?"active":""} onClick={()=>setCategory("none")}>Без категории</button>}
           <button onClick={refreshCatalog}>Обновить меню</button>
         </div>
-        {list.length===0&&<p role="status">Товары не найдены</p>}
+        {category==="home"&&!q&&<div className="categoryHome"><div className="categoryHomeTitle"><b>Категории товаров</b><small>Выберите категорию, чтобы открыть товары</small></div><div className="categoryGrid">{visibleCategories.map((c,index)=><button key={c.id} onClick={()=>setCategory(c.id)}><span>{["☕","🍽","🥤","🍰","🛍","▦"][index%6]}</span><b>{c.name}</b><small>{roots.filter(p=>p.category_id===c.id).length} позиций</small></button>)}{roots.some(p=>!p.category_id)&&<button onClick={()=>setCategory("none")}><span>▦</span><b>Без категории</b><small>{roots.filter(p=>!p.category_id).length} позиций</small></button>}</div></div>}
+        {category!=="home"&&list.length===0&&<p role="status">В этой категории товары не найдены</p>}
         <div className="products">
           {list.map((p) => (
             <button
@@ -460,6 +463,7 @@ export default function Pos() {
         </div>
       </aside>
       {printSaleId&&<ReceiptPreview org={org} saleId={printSaleId} original autoPrint={receipt.print_automatically} onClose={()=>setPrintSaleId("")}/>}
+      {workspace&&<div className="posWorkspace"><header><div><b>{workspace.title}</b><small>Рабочий раздел кассы</small></div><button autoFocus onClick={()=>setWorkspace(null)}>Вернуться в кассу ×</button></header><iframe title={workspace.title} src={workspace.src}/></div>}
       {weightProduct&&<div className="drawerBackdrop"><section className="editorDrawer formGrid" role="dialog" aria-modal="true" aria-label="Вес товара"><h2>{weightProduct.name}</h2><label>Количество<input autoFocus type="number" min=".001" max="1000000" step=".001" value={weight} onChange={e=>setWeight(e.target.value)}/></label><button className="primary" disabled={!Number.isFinite(+weight)||+weight<=0||+weight>1000000} onClick={()=>{const p=weightProduct;setWeightProduct(null);configure(p)}}>Добавить</button><button onClick={()=>setWeightProduct(null)}>Отмена</button></section></div>}
 
     </main>
