@@ -237,9 +237,11 @@ def restore_backup(file:UploadFile=File(...),actor:Actor=Depends(require_actor))
     return {"status":"restored","rows":total,"skipped":skipped}
 
 @app.get("/api/products")
-def products(actor:Actor=Depends(require_actor)):
+def products(include_inactive:bool=False,actor:Actor=Depends(require_actor)):
     db=scoped_client(supabase,actor)
-    rows=db.table("products").select("id,name,price,cost,barcode,unit,active,category_id,product_type,parent_product_id,variant_name,image_url,workshop_id,is_weighted,exclude_discounts,tax_rate,tax_name").eq("organization_id",actor.organization_id).eq("active",True).order("name").execute().data
+    query=db.table("products").select("id,name,price,cost,barcode,unit,active,category_id,product_type,parent_product_id,variant_name,image_url,workshop_id,is_weighted,exclude_discounts,tax_rate,tax_name").eq("organization_id",actor.organization_id)
+    if not include_inactive: query=query.eq("active",True)
+    rows=query.order("name").execute().data
     return sign_photos(supabase,rows,actor.organization_id)
 
 @app.post("/api/products/{product_id}/photo")
@@ -891,6 +893,18 @@ def create_category(body:CategoryIn,actor:Actor=Depends(require_actor)):
     name=body.name.strip()
     if not name: raise HTTPException(400,"Введите название категории")
     return db.table("categories").insert({"organization_id":actor.organization_id,"name":name,"category_type":body.category_type}).execute().data[0]
+
+@app.patch("/api/categories/{category_id}")
+def update_category(category_id:str,body:CategoryIn,actor:Actor=Depends(require_actor)):
+    db=scoped_client(supabase,actor)
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    if body.category_type not in ("product","ingredient"): raise HTTPException(400,"Неверный тип категории")
+    name=body.name.strip()
+    if not name: raise HTTPException(400,"Введите название категории")
+    rows=db.table("categories").update({"name":name,"category_type":body.category_type}).eq("id",category_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Категория не найдена")
+    return rows[0]
 
 class ProductUpdate(BaseModel):
     workshop_id:str|None=None
@@ -1848,6 +1862,8 @@ class EmployeeUpdate(BaseModel):
     active:bool|None=None
     location_ids:list[str]|None=None
     job_role_id:str|None=None
+    full_name:str|None=Field(default=None,min_length=2,max_length=120)
+    phone:str|None=Field(default=None,max_length=40)
 
 @app.patch("/api/employees/{membership_id}")
 def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(require_actor)):
@@ -1869,6 +1885,10 @@ def employee_update(membership_id:str,body:EmployeeUpdate,actor:Actor=Depends(re
     if "job_role_id" in body.model_fields_set: changes["job_role_id"]=body.job_role_id
     elif body.role is not None and body.role!=rows[0]["role"]: changes["job_role_id"]=None
     if changes: db.table("memberships").update(changes).eq("id",membership_id).execute()
+    profile_changes={}
+    if body.full_name is not None: profile_changes["full_name"]=body.full_name.strip()
+    if body.phone is not None: profile_changes["phone"]=body.phone.strip() or None
+    if profile_changes: db.table("profiles").update(profile_changes).eq("id",rows[0]["user_id"]).execute()
     if body.location_ids is not None:
         db.table("membership_locations").delete().eq("membership_id",membership_id).execute()
         if body.location_ids: db.table("membership_locations").insert([{"membership_id":membership_id,"location_id":x} for x in body.location_ids]).execute()
@@ -1887,7 +1907,7 @@ def access_session_revoke(session_id:str,actor:Actor=Depends(require_actor)):
     return {"ok":True}
 
 class JobRoleIn(BaseModel):
-    organization_id:str; name:str=Field(min_length=1,max_length=100); role_code:str; permissions:dict[str,bool]=Field(default_factory=dict)
+    organization_id:str; name:str=Field(min_length=1,max_length=100); role_code:str; permissions:dict[str,bool]=Field(default_factory=dict); active:bool=True
 
 def _validate_job_definition(body:JobRoleIn):
     if body.role_code not in ("admin","manager","cashier","seller","waiter","storekeeper"): raise HTTPException(400,"Неверная базовая роль")
