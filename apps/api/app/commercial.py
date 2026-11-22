@@ -34,7 +34,26 @@ def customer_profile(customer_id:str,offset:int=0,actor:Actor=Depends(require_ac
         if len(page)<1000:break
         page_offset+=1000
     paid=[s for s in history if s["status"]=="paid"]
-    return {"customer":rows[0],"history":history[max(0,offset):max(0,offset)+50],"history_total":len(history),"purchases":len(paid),"spent":sum(s["total"]-s["bonus_spent"] for s in paid),"refunded":sum(s["total"] for s in history if s["status"]=="refunded"),"branch_limited":actor.location_ids is not None}
+    adjustments=db.table("customer_bonus_adjustments").select("id,amount,balance_after,reason,created_at").eq("organization_id",actor.organization_id).eq("customer_id",customer_id).order("created_at",desc=True).limit(50).execute().data
+    return {"customer":rows[0],"history":history[max(0,offset):max(0,offset)+50],"history_total":len(history),"purchases":len(paid),"spent":sum(s["total"]-s["bonus_spent"] for s in paid),"refunded":sum(s["total"] for s in history if s["status"]=="refunded"),"branch_limited":actor.location_ids is not None,"bonus_adjustments":adjustments}
+
+class BonusAdjustment(BaseModel):
+    organization_id:str
+    amount:int=Field(ge=-1000000000,le=1000000000)
+    reason:str=Field(min_length=2,max_length=500)
+
+@router.post("/customers/{customer_id}/bonus")
+def customer_bonus_adjust(customer_id:str,body:BonusAdjustment,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id:raise HTTPException(403)
+    if body.amount==0:raise HTTPException(400,"Сумма корректировки не может быть нулевой")
+    try:
+        return supabase.rpc("adjust_customer_bonus",{"p_org":actor.organization_id,"p_customer":customer_id,"p_amount":body.amount,"p_reason":body.reason.strip(),"p_actor":actor.user_id}).execute().data
+    except Exception as exc:
+        message=str(exc)
+        if "NEGATIVE_BALANCE" in message:raise HTTPException(400,"Недостаточно бонусов для списания") from exc
+        if "CUSTOMER_NOT_FOUND" in message:raise HTTPException(404,"Клиент не найден") from exc
+        raise HTTPException(400,"Не удалось скорректировать бонусы") from exc
 
 class CustomerProfile(BaseModel):
     organization_id:str

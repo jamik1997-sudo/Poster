@@ -520,6 +520,16 @@ def marketing_group_member(group_id:str,body:GroupMemberIn,actor:Actor=Depends(r
     if not group or not customer: raise HTTPException(404,"Группа или клиент не найдены")
     return db.table("customer_group_members").upsert({"organization_id":actor.organization_id,"group_id":group_id,"customer_id":body.customer_id}).execute().data[0]
 
+@app.delete("/api/marketing/groups/{group_id}/members/{customer_id}")
+def marketing_group_member_delete(group_id:str,customer_id:str,actor:Actor=Depends(require_actor)):
+    db=scoped_client(supabase,actor)
+    require_roles(actor,"owner","admin","manager")
+    group=db.table("customer_groups").select("id").eq("id",group_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    customer=db.table("customers").select("id").eq("id",customer_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not group or not customer: raise HTTPException(404,"Группа или клиент не найдены")
+    db.table("customer_group_members").delete().eq("organization_id",actor.organization_id).eq("group_id",group_id).eq("customer_id",customer_id).execute()
+    return {"ok":True}
+
 class LoyaltyIn(BaseModel):
     organization_id:str; name:str=Field(min_length=1,max_length=120); program_type:str; value:float=Field(gt=0,le=100); min_order:int=Field(default=0,ge=0)
 @app.post("/api/marketing/programs",status_code=201)
@@ -567,6 +577,11 @@ def marketing_promotion_create(body:PromotionIn,actor:Actor=Depends(require_acto
     db=scoped_client(supabase,actor)
     require_roles(actor,"owner","admin","manager")
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    try:
+        start=datetime.fromisoformat(body.starts_at) if body.starts_at else None
+        end=datetime.fromisoformat(body.ends_at) if body.ends_at else None
+        if start and end and end.replace(tzinfo=None)<start.replace(tzinfo=None): raise ValueError()
+    except ValueError as exc: raise HTTPException(400,"Проверьте период акции") from exc
     return db.table("promotions").insert(body.model_dump(exclude_none=True)).execute().data[0]
 
 class ExclusionIn(BaseModel):
@@ -580,6 +595,16 @@ def marketing_exclusion_create(promotion_id:str,body:ExclusionIn,actor:Actor=Dep
     product=db.table("products").select("id").eq("id",body.product_id).eq("organization_id",actor.organization_id).limit(1).execute().data
     if not promo or not product: raise HTTPException(404,"Акция или товар не найдены")
     return db.table("promotion_exclusions").upsert({"organization_id":actor.organization_id,"promotion_id":promotion_id,"product_id":body.product_id,"reason":body.reason}).execute().data[0]
+
+@app.delete("/api/marketing/promotions/{promotion_id}/exclusions/{exclusion_id}")
+def marketing_exclusion_delete(promotion_id:str,exclusion_id:str,actor:Actor=Depends(require_actor)):
+    db=scoped_client(supabase,actor)
+    require_roles(actor,"owner","admin","manager")
+    promo=db.table("promotions").select("id").eq("id",promotion_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not promo: raise HTTPException(404,"Акция не найдена")
+    rows=db.table("promotion_exclusions").delete().eq("id",exclusion_id).eq("promotion_id",promotion_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Исключение не найдено")
+    return {"ok":True}
 
 class MarketingStatusIn(BaseModel):
     organization_id:str
