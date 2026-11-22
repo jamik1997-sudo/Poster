@@ -26,6 +26,7 @@ class Database:
             def range(self,start,end):self.start=start;return self
             def execute(self):
                 if table=='customers':return SimpleNamespace(data=[{'id':'customer'}])
+                if table=='customer_bonus_adjustments':return SimpleNamespace(data=[])
                 return SimpleNamespace(data=[{'id':str(i),'status':'paid','total':10,'bonus_spent':0} for i in range(self.start,min(self.start+1000,1050))])
         return Query()
 

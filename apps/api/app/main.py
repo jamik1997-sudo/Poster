@@ -660,10 +660,14 @@ class ShiftOpen(BaseModel):
     opening_cash:int=Field(default=0,ge=0)
 
 @app.get("/api/setup")
-def setup(actor:Actor=Depends(require_actor)):
+def setup(include_archived:bool=False,actor:Actor=Depends(require_actor)):
     db=scoped_client(supabase,actor)
-    locations=db.table("locations").select("id,name,address").eq("organization_id",actor.organization_id).eq("active",True).execute().data
-    warehouses=db.table("warehouses").select("id,name,location_id").eq("organization_id",actor.organization_id).eq("active",True).execute().data
+    locations_query=db.table("locations").select("id,name,address,active").eq("organization_id",actor.organization_id)
+    warehouses_query=db.table("warehouses").select("id,name,location_id,active").eq("organization_id",actor.organization_id)
+    if not include_archived:
+        locations_query=locations_query.eq("active",True);warehouses_query=warehouses_query.eq("active",True)
+    locations=locations_query.order("name").execute().data
+    warehouses=warehouses_query.order("name").execute().data
     shifts=db.table("shifts").select("id,location_id,opened_at,opening_cash").eq("organization_id",actor.organization_id).eq("status","open").execute().data
     return {"locations":locations,"warehouses":warehouses,"open_shifts":shifts}
 
@@ -760,6 +764,21 @@ def location_create(body:LocationIn,actor:Actor=Depends(require_actor)):
     if limits and (current.count or len(current.data))>=limits["max_locations"]: raise HTTPException(409,"Достигнут лимит филиалов")
     return db.table("locations").insert(body.model_dump(exclude_none=True)).execute().data[0]
 
+class LocationUpdate(BaseModel):
+    organization_id:str; name:str|None=Field(default=None,min_length=2,max_length=120); address:str|None=Field(default=None,max_length=300); active:bool|None=None
+@app.patch("/api/locations/{location_id}")
+def location_update(location_id:str,body:LocationUpdate,actor:Actor=Depends(require_actor)):
+    db=scoped_client(supabase,actor);require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    values=body.model_dump(exclude={"organization_id"},exclude_unset=True)
+    if not values: raise HTTPException(400,"Нет изменений")
+    if values.get("active") is False:
+        opened=db.table("shifts").select("id").eq("organization_id",actor.organization_id).eq("location_id",location_id).eq("status","open").limit(1).execute().data
+        if opened: raise HTTPException(409,"Сначала закройте кассовую смену")
+    rows=db.table("locations").update(values).eq("id",location_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Заведение не найдено")
+    return rows[0]
+
 class WarehouseIn(BaseModel):
     organization_id:str; location_id:str|None=None; name:str=Field(min_length=2,max_length=120)
 @app.post("/api/warehouses",status_code=201)
@@ -771,6 +790,21 @@ def warehouse_create(body:WarehouseIn,actor:Actor=Depends(require_actor)):
         valid=db.table("locations").select("id").eq("id",body.location_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
         if not valid: raise HTTPException(400,"Филиал не найден")
     return db.table("warehouses").insert(body.model_dump(exclude_none=True)).execute().data[0]
+
+class WarehouseUpdate(BaseModel):
+    organization_id:str; location_id:str|None=None; name:str|None=Field(default=None,min_length=2,max_length=120); active:bool|None=None
+@app.patch("/api/warehouses/{warehouse_id}")
+def warehouse_update(warehouse_id:str,body:WarehouseUpdate,actor:Actor=Depends(require_actor)):
+    db=scoped_client(supabase,actor);require_roles(actor,"owner","admin","manager")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    values=body.model_dump(exclude={"organization_id"},exclude_unset=True)
+    if not values: raise HTTPException(400,"Нет изменений")
+    if "location_id" in values and values["location_id"]:
+        location=db.table("locations").select("id").eq("id",values["location_id"]).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+        if not location: raise HTTPException(404,"Заведение не найдено")
+    rows=db.table("warehouses").update(values).eq("id",warehouse_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Склад не найден")
+    return rows[0]
 
 @app.post("/api/shifts",status_code=201)
 def open_shift(body:ShiftOpen,actor:Actor=Depends(require_actor)):
@@ -2041,6 +2075,21 @@ def access_register_create(body:RegisterIn,actor:Actor=Depends(require_actor)):
     if limits and (current.count or len(current.data))>=limits["max_registers"]: raise HTTPException(409,"Достигнут лимит касс")
     return db.table("registers").insert(body.model_dump()).execute().data[0]
 
+class RegisterUpdate(BaseModel):
+    organization_id:str; location_id:str|None=None; name:str|None=Field(default=None,min_length=1,max_length=100); code:str|None=Field(default=None,min_length=2,max_length=40); active:bool|None=None
+@app.patch("/api/access/registers/{register_id}")
+def access_register_update(register_id:str,body:RegisterUpdate,actor:Actor=Depends(require_actor)):
+    db=scoped_client(supabase,actor);require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    values=body.model_dump(exclude={"organization_id"},exclude_unset=True)
+    if not values: raise HTTPException(400,"Нет изменений")
+    if values.get("location_id"):
+        location=db.table("locations").select("id").eq("id",values["location_id"]).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
+        if not location: raise HTTPException(404,"Заведение не найдено")
+    rows=db.table("registers").update(values).eq("id",register_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Касса не найдена")
+    return rows[0]
+
 class RegisterDeviceIn(BaseModel):
     organization_id:str; register_id:str; name:str=Field(min_length=1,max_length=120); device_type:str; connection_type:str; settings:dict=Field(default_factory=dict); active:bool=True
 @app.get("/api/access/devices")
@@ -2086,6 +2135,20 @@ def access_integration_save(body:IntegrationIn,actor:Actor=Depends(require_actor
     values=body.model_dump(); values["updated_at"]=datetime.now(timezone.utc).isoformat()
     row=db.table("integrations").upsert(values,on_conflict="organization_id,provider").execute().data[0]
     return {key:row.get(key) for key in ("id","provider","account_label","enabled","created_at","updated_at")}
+
+class IntegrationUpdate(BaseModel):
+    organization_id:str; account_label:str|None=Field(default=None,max_length=120); enabled:bool|None=None
+@app.patch("/api/access/integrations/{integration_id}")
+def access_integration_update(integration_id:str,body:IntegrationUpdate,actor:Actor=Depends(require_actor)):
+    db=scoped_client(supabase,actor);require_roles(actor,"owner","admin")
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    values=body.model_dump(exclude={"organization_id"},exclude_unset=True)
+    if not values: raise HTTPException(400,"Нет изменений")
+    from datetime import datetime,timezone
+    values["updated_at"]=datetime.now(timezone.utc).isoformat()
+    rows=db.table("integrations").update(values).eq("id",integration_id).eq("organization_id",actor.organization_id).execute().data
+    if not rows: raise HTTPException(404,"Интеграция не найдена")
+    row=rows[0];return {key:row.get(key) for key in ("id","provider","account_label","enabled","created_at","updated_at")}
 
 @app.post("/api/access/integrations/{integration_id}/test")
 def access_integration_test(integration_id:str,actor:Actor=Depends(require_actor)):
