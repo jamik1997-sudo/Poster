@@ -71,6 +71,7 @@ const routes:ManageRoute[]=[
   {posterPath:"settings/delivery",destination:"/settings?view=delivery",family:"legacy",status:"mapped"},
   {posterPath:"settings/security",destination:"/settings?view=security",family:"legacy",status:"mapped"},
   {posterPath:"settings/receipt",destination:"/settings?view=receipt",family:"legacy",status:"verified"},
+  {posterPath:"settings/payments",destination:"/settings?view=payments",family:"legacy",status:"mapped"},
 ];
 
 export const manageRoutes=routes;

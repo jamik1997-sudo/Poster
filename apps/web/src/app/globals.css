@@ -3255,3 +3255,22 @@ textarea:hover {
     grid-column: 2;
   }
 }
+
+.syncOnline,
+.syncOffline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.syncOnline {
+  color: #236b43;
+  background: #e5f6ec;
+}
+.syncOffline {
+  color: #9a4d18;
+  background: #fff0df;
+}

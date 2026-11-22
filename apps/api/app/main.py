@@ -722,8 +722,11 @@ class AdministrationSettings(BaseModel):
     allow_negative_stock:bool=False
     allow_cashier_price_edit:bool=False
     production_on_sale:bool=True
-    fiscalization_enabled:bool=False
     require_comment_for_cancellation:bool=True
+class PaymentSettings(BaseModel):
+    enabled_methods:list[str]=Field(default_factory=lambda:["cash","card","mixed","other"],max_length=12)
+    online_provider:str="none"
+    merchant_id:str=Field(default="",max_length=120)
 class OrganizationSettingsIn(BaseModel):
     organization_id:str
     orders:OrdersSettings
@@ -733,6 +736,7 @@ class OrganizationSettingsIn(BaseModel):
     company:CompanySettings=Field(default_factory=CompanySettings)
     cash:CashSettings=Field(default_factory=CashSettings)
     administration:AdministrationSettings=Field(default_factory=AdministrationSettings)
+    payment:PaymentSettings=Field(default_factory=PaymentSettings)
 @app.put("/api/settings")
 def organization_settings_save(body:OrganizationSettingsIn,actor:Actor=Depends(require_actor)):
     db=scoped_client(supabase,actor)
@@ -748,6 +752,9 @@ def organization_settings_save(body:OrganizationSettingsIn,actor:Actor=Depends(r
     else:
         raise HTTPException(400,"Неверный часовой пояс")
     if body.receipt.paper_width not in (58,80): raise HTTPException(400,"Поддерживается чек 58 или 80 мм")
+    if body.payment.online_provider not in ("none","click","payme","uzum","terminal"): raise HTTPException(400,"Неподдерживаемый платёжный провайдер")
+    allowed_methods={"cash","card","mixed","other","click","payme","uzum"}
+    if not body.payment.enabled_methods or not set(body.payment.enabled_methods).issubset(allowed_methods): raise HTTPException(400,"Неверные способы оплаты")
     from datetime import datetime,timezone
     values=body.model_dump(); values.pop("organization_id"); values["organization_id"]=actor.organization_id; values["updated_at"]=datetime.now(timezone.utc).isoformat()
     return db.table("organization_settings").upsert(values).execute().data[0]

@@ -42,6 +42,8 @@ type ReceiptSettings = {
     footer: string;
     print_automatically: boolean;
   };
+  payment?:{enabled_methods?:string[];online_provider?:string};
+  fiscal?:{enabled?:boolean;provider?:string};
 };
 export default function Pos() {
   const[printSaleId,setPrintSaleId]=useState(""),[lastSaleId,setLastSaleId]=useState(""),[weightProduct,setWeightProduct]=useState<Product|null>(null),[weight,setWeight]=useState("1");
@@ -62,6 +64,7 @@ export default function Pos() {
     }),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
+  const [online,setOnline]=useState(true),[pending,setPending]=useState(0),[enabledMethods,setEnabledMethods]=useState(["cash","card","mixed","other"]);
   const [discountPercent, setDiscountPercent] = useState(0),
     [method, setMethod] = useState("cash"),
     [cashAmount, setCashAmount] = useState(0),
@@ -96,12 +99,15 @@ export default function Pos() {
     const left = await flushQueue((x: Queued) =>
       api(x.path, x.organizationId, x.init),
     );
+    setPending(left);
     if (left === 0) setMessage("Offline-операции синхронизированы");
+    else setMessage(`Не синхронизировано операций: ${left}`);
   }
   useEffect(() => {
-    const fn = () => sync();
-    window.addEventListener("online", fn);
-    return () => window.removeEventListener("online", fn);
+    setOnline(navigator.onLine);void queueSize().then(setPending);
+    const on=()=>{setOnline(true);void sync()},off=()=>setOnline(false);
+    window.addEventListener("online",on);window.addEventListener("offline",off);
+    return()=>{window.removeEventListener("online",on);window.removeEventListener("offline",off)};
   }, [org]);
   useEffect(() => {
     getContext()
@@ -121,6 +127,7 @@ export default function Pos() {
         setModifierMap(mods);setModifiersReady(true);
         setSetup(s);
         setReceipt(cfg.receipt);
+        setEnabledMethods(cfg.payment?.enabled_methods?.length?cfg.payment.enabled_methods:["cash","card","mixed","other"]);
         setCustomers(clients);
         setCertificates(
           certs.filter(
@@ -130,11 +137,12 @@ export default function Pos() {
           ),
         );
         localStorage.setItem("poster-last-org",c.organization_id);
-        await cacheSet("pos:"+c.organization_id,{products:p,setup:s,receipt:cfg.receipt,customers:clients,certificates:certs,categories:cats,modifierMap:mods});
+        await cacheSet("pos:"+c.organization_id,{products:p,setup:s,receipt:cfg.receipt,customers:clients,certificates:certs,categories:cats,modifierMap:mods,enabledMethods:cfg.payment?.enabled_methods});
       })
-      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[];categories?:{id:string;name:string}[];modifierMap?:ModifierMap}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setCategories(cached.categories||[]);setModifierMap(cached.modifierMap||{groups:[],links:[]});setModifiersReady(!!cached.modifierMap);setSetup(cached.setup);setReceipt(cached.receipt);setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
+      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[];categories?:{id:string;name:string}[];modifierMap?:ModifierMap;enabledMethods?:string[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setCategories(cached.categories||[]);setModifierMap(cached.modifierMap||{groups:[],links:[]});setModifiersReady(!!cached.modifierMap);setSetup(cached.setup);setReceipt(cached.receipt);setEnabledMethods(cached.enabledMethods||["cash","card","mixed","other"]);setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
   }, [router]);
   const sellable=products.filter(p=>p.product_type==="product"||p.product_type==="dish");
+  useEffect(()=>{if(!enabledMethods.includes(method))setMethod(enabledMethods[0]||"cash")},[enabledMethods,method]);
   const variantsOf=(id:string)=>sellable.filter(v=>v.parent_product_id===id);
   const roots=sellable.filter(p=>!p.parent_product_id||!sellable.some(b=>b.id===p.parent_product_id));
   const list=roots.filter(p=>(!category||(p.category_id||"none")===category)&&[p,...variantsOf(p.id)].some(v=>v.name.toLowerCase().includes(q.toLowerCase())||(v.barcode||"").includes(q)));
@@ -166,6 +174,7 @@ export default function Pos() {
   async function pay() {
     if (!setup || !org || !subtotal || loyaltyPending) return;
     if(customer&&!navigator.onLine){setMessage("Для расчёта лояльности подключитесь к интернету");return;}
+    if(["click","payme","uzum"].includes(method)&&!navigator.onLine){setMessage("Онлайн-оплата недоступна без интернета");return;}
     setBusy(true);
     setMessage("");
     try {
@@ -176,7 +185,7 @@ export default function Pos() {
         setup.warehouses[0];
       if (!warehouse) throw new Error("Нет склада");
       let shift = setup.open_shifts.find((s) => s.location_id === location.id);
-      if (!shift)
+      if (!shift&&navigator.onLine)
         shift = await api<{ id: string; location_id: string }>(
           "/api/shifts",
           org,
@@ -189,6 +198,7 @@ export default function Pos() {
             }),
           },
         );
+      if(!shift)throw new Error("Для офлайн-продажи сначала откройте смену при подключённом интернете");
       const lines = cartRows.map(p=>({product_id:p.product_id,quantity:cart[p.id],discount:0,modifier_ids:p.modifier_ids}));
       const payments =
         method === "mixed"
@@ -216,7 +226,7 @@ export default function Pos() {
       };
       if (!navigator.onLine) {
         await enqueue("/api/sales", org, init);
-        setCart({});
+        setCart({});setCartItems({});setPending(await queueSize());
         setMessage(
           "Нет интернета: чек сохранён в очередь (" + (await queueSize()) + ")",
         );
@@ -251,7 +261,7 @@ export default function Pos() {
         <div className="posTop">
           <div>
             <b className="posLogo">P</b>
-            <strong>Касса</strong><button onClick={async()=>{try{const staff=await api("/api/pos/staff",org);localStorage.setItem("poster-pos-staff",JSON.stringify({org,staff}));if(getPosSession())await api("/api/pos/session/logout",org,{method:"POST"});clearPosSession();await supabase.auth.signOut({scope:"local"});router.push("/pos-login")}catch(e){setMessage(e instanceof Error?e.message:"Не удалось заблокировать кассу")}}}>Сменить сотрудника / PIN</button>
+            <strong>Касса</strong><small className={online?"syncOnline":"syncOffline"}>{online?"Онлайн":"Офлайн"}{pending?` · в очереди ${pending}`:""}</small><button onClick={async()=>{try{const staff=await api("/api/pos/staff",org);localStorage.setItem("poster-pos-staff",JSON.stringify({org,staff}));if(getPosSession())await api("/api/pos/session/logout",org,{method:"POST"});clearPosSession();await supabase.auth.signOut({scope:"local"});router.push("/pos-login")}catch(e){setMessage(e instanceof Error?e.message:"Не удалось заблокировать кассу")}}}>Сменить сотрудника / PIN</button>
           </div>
           <input
             autoFocus
@@ -397,10 +407,13 @@ export default function Pos() {
                 value={method}
                 onChange={(e) => setMethod(e.target.value)}
               >
-                <option value="cash">Наличные</option>
-                <option value="card">Карта</option>
-                <option value="mixed">Смешанная</option>
-                <option value="other">Сертификат</option>
+                {enabledMethods.includes("cash")&&<option value="cash">Наличные</option>}
+                {enabledMethods.includes("card")&&<option value="card">Карта</option>}
+                {enabledMethods.includes("mixed")&&<option value="mixed">Смешанная</option>}
+                {enabledMethods.includes("other")&&<option value="other">Сертификат</option>}
+                {enabledMethods.includes("click")&&<option value="click">Click</option>}
+                {enabledMethods.includes("payme")&&<option value="payme">Payme</option>}
+                {enabledMethods.includes("uzum")&&<option value="uzum">Uzum</option>}
               </select>
             </label>
             {customer&&quote?.enabled&&<label>Оплата бонусами (доступно {quote.balance.toLocaleString("ru-RU")}, до {quote.max_payment_percent}%)<input type="number" min="0" max={maxBonus} step="1" value={bonusUsed} disabled={method==="other"} onChange={e=>setBonusAmount(+e.target.value)}/></label>}

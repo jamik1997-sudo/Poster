@@ -22,6 +22,7 @@ class OrganizationSettingsModelTests(unittest.TestCase):
         self.assertEqual(body.company.currency, "UZS")
         self.assertTrue(body.cash.require_shift)
         self.assertFalse(body.administration.allow_negative_stock)
+        self.assertIn("cash", body.payment.enabled_methods)
 
 
 if __name__ == "__main__":
