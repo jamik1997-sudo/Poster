@@ -659,12 +659,36 @@ class ReceiptSettings(BaseModel):
     logo_url:str=Field(default="",max_length=2000)
     show_customer:bool=True
     paper_width:int=80; show_logo:bool=True; footer:str=Field(default="Спасибо за покупку!",max_length=300); print_automatically:bool=True
+class CompanySettings(BaseModel):
+    timezone:str=Field(default="Asia/Tashkent",max_length=100)
+    currency:str=Field(default="UZS",max_length=3)
+    language:str=Field(default="ru",max_length=5)
+    legal_name:str=Field(default="",max_length=200)
+    tax_id:str=Field(default="",max_length=40)
+    address:str=Field(default="",max_length=300)
+    phone:str=Field(default="",max_length=60)
+    logo_url:str=Field(default="",max_length=2000)
+class CashSettings(BaseModel):
+    require_shift:bool=True
+    allow_offline:bool=True
+    open_drawer_after_payment:bool=False
+    print_receipt_automatically:bool=True
+    round_totals:bool=False
+class AdministrationSettings(BaseModel):
+    allow_negative_stock:bool=False
+    allow_cashier_price_edit:bool=False
+    production_on_sale:bool=True
+    fiscalization_enabled:bool=False
+    require_comment_for_cancellation:bool=True
 class OrganizationSettingsIn(BaseModel):
     organization_id:str
     orders:OrdersSettings
     delivery:DeliverySettings
     security:SecuritySettings
     receipt:ReceiptSettings
+    company:CompanySettings=Field(default_factory=CompanySettings)
+    cash:CashSettings=Field(default_factory=CashSettings)
+    administration:AdministrationSettings=Field(default_factory=AdministrationSettings)
 @app.put("/api/settings")
 def organization_settings_save(body:OrganizationSettingsIn,actor:Actor=Depends(require_actor)):
     db=scoped_client(supabase,actor)
@@ -672,6 +696,13 @@ def organization_settings_save(body:OrganizationSettingsIn,actor:Actor=Depends(r
     if body.organization_id!=actor.organization_id: raise HTTPException(403)
     if body.orders.default_source not in ("pos","web","delivery"): raise HTTPException(400,"Неверный источник заказа")
     if body.receipt.logo_url and not body.receipt.logo_url.startswith("https://"): raise HTTPException(400,"Логотип должен иметь HTTPS-адрес")
+    if body.company.logo_url and not body.company.logo_url.startswith("https://"): raise HTTPException(400,"Логотип компании должен иметь HTTPS-адрес")
+    if body.company.currency not in ("UZS","USD","EUR","RUB","KZT"): raise HTTPException(400,"Неподдерживаемая валюта")
+    if body.company.language not in ("ru","uz","en"): raise HTTPException(400,"Неподдерживаемый язык")
+    if "/" in body.company.timezone or body.company.timezone in ("UTC","Etc/UTC"):
+        pass
+    else:
+        raise HTTPException(400,"Неверный часовой пояс")
     if body.receipt.paper_width not in (58,80): raise HTTPException(400,"Поддерживается чек 58 или 80 мм")
     from datetime import datetime,timezone
     values=body.model_dump(); values.pop("organization_id"); values["organization_id"]=actor.organization_id; values["updated_at"]=datetime.now(timezone.utc).isoformat()
