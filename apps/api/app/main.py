@@ -417,9 +417,22 @@ def reports_export(view:str,date_from:str,date_to:str,actor:Actor=Depends(requir
         rows=db.table("sales").select("receipt_no,created_at,status,discount,total").eq("organization_id",actor.organization_id).gte("created_at",date_from).lt("created_at",date_to).order("created_at",desc=True).execute().data or []
         for row in rows: sheet.append([row["receipt_no"],row["created_at"],row["status"],row["discount"],row["total"]])
     else:
-        sheet.append(["Товар","Количество","Выручка"])
         summary=report_summary(date_from,date_to,actor)
-        for row in summary.get("top_products",[]): sheet.append([row["name"],row["quantity"],row["revenue"]])
+        if view in ("categories","workshops"):
+            sheet.append(["Название","Количество","Себестоимость","Выручка","Прибыль"])
+            for row in summary.get(view,[]): sheet.append([row["name"],row["quantity"],row["cost"],row["revenue"],row["revenue"]-row["cost"]])
+        elif view=="employees":
+            sheet.append(["Сотрудник","Чеки","Выручка","Средний чек"])
+            for row in summary.get("employees",[]): sheet.append([row["name"],row["checks"],row["revenue"],row["avg_check"]])
+        elif view=="payments":
+            sheet.append(["Способ оплаты","Сумма"])
+            for row in summary.get("payments",[]): sheet.append([row["method"],row["amount"]])
+        elif view=="taxes":
+            sheet.append(["Налог","Сумма"])
+            for row in summary.get("taxes",[]): sheet.append([row["name"],row["amount"]])
+        else:
+            sheet.append(["Товар","Количество","Выручка"])
+            for row in summary.get("top_products",[]): sheet.append([row["name"],row["quantity"],row["revenue"]])
     for cell in sheet[1]:
         cell.fill=PatternFill("solid",fgColor="1F4E78"); cell.font=Font(color="FFFFFF",bold=True); cell.alignment=Alignment(horizontal="center")
     sheet.freeze_panes="A2"; sheet.auto_filter.ref=f"A1:{chr(64+sheet.max_column)}{max(sheet.max_row,1)}"
@@ -1057,12 +1070,34 @@ def report_summary(date_from:str,date_to:str,actor:Actor=Depends(require_actor))
     require_roles(actor,"owner","admin","manager")
     rows=_sales_summary(actor,date_from,date_to)
     summary=rows[0] if rows else {"revenue":0,"checks":0,"refunds":0,"avg_check":0,"gross_profit":0}
-    items=db.table("sale_items").select("product_id,name_snapshot,quantity,line_total,sales!inner(organization_id,status,created_at)").eq("sales.organization_id",actor.organization_id).eq("sales.status","paid").gte("sales.created_at",date_from).lt("sales.created_at",date_to).execute().data
+    items=db.table("sale_items").select("product_id,name_snapshot,quantity,line_total,unit_cost,tax_name,tax_rate,tax_amount,products(category_id,workshop_id,categories(name),workshops(name)),sales!inner(organization_id,status,created_at)").eq("sales.organization_id",actor.organization_id).eq("sales.status","paid").gte("sales.created_at",date_from).lt("sales.created_at",date_to).execute().data
     grouped={}
     for item in items:
         key=item["product_id"]; row=grouped.setdefault(key,{"name":item["name_snapshot"],"quantity":0,"revenue":0})
         row["quantity"]+=float(item["quantity"]); row["revenue"]+=int(item["line_total"])
     summary["top_products"]=sorted(grouped.values(),key=lambda x:x["revenue"],reverse=True)[:20]
+    category_totals={}; workshop_totals={}; tax_totals={}
+    for item in items:
+        product=item.get("products") or {}; category=(product.get("categories") or {}).get("name") or "Без категории"; workshop=(product.get("workshops") or {}).get("name") or "Без цеха"
+        for target,key in ((category_totals,category),(workshop_totals,workshop)):
+            row=target.setdefault(key,{"name":key,"quantity":0,"revenue":0,"cost":0})
+            row["quantity"]+=float(item["quantity"]); row["revenue"]+=int(item["line_total"]); row["cost"]+=round(float(item["quantity"])*int(item.get("unit_cost") or 0))
+        tax_key=f'{item.get("tax_name") or "Налог"} {float(item.get("tax_rate") or 0):g}%'
+        tax_totals[tax_key]=tax_totals.get(tax_key,0)+int(item.get("tax_amount") or 0)
+    summary["categories"]=sorted(category_totals.values(),key=lambda x:x["revenue"],reverse=True)
+    summary["workshops"]=sorted(workshop_totals.values(),key=lambda x:x["revenue"],reverse=True)
+    summary["taxes"]=[{"name":k,"amount":v} for k,v in sorted(tax_totals.items(),key=lambda x:x[1],reverse=True)]
+    paid_sales=db.table("sales").select("created_by,total,created_at").eq("organization_id",actor.organization_id).eq("status","paid").gte("created_at",date_from).lt("created_at",date_to).execute().data
+    employee_totals={}; daily_totals={}
+    for sale in paid_sales:
+        uid=sale.get("created_by"); row=employee_totals.setdefault(uid,{"user_id":uid,"checks":0,"revenue":0}); row["checks"]+=1; row["revenue"]+=int(sale["total"])
+        date=str(sale["created_at"])[:10]; daily_totals[date]=daily_totals.get(date,0)+int(sale["total"])
+    user_ids=[x for x in employee_totals if x]
+    profiles=db.table("profiles").select("id,full_name").in_("id",user_ids).execute().data if user_ids else []
+    profile_names={x["id"]:x.get("full_name") or "Сотрудник" for x in profiles}
+    for uid,row in employee_totals.items(): row["name"]=profile_names.get(uid,"Сотрудник"); row["avg_check"]=round(row["revenue"]/row["checks"]) if row["checks"] else 0
+    summary["employees"]=sorted(employee_totals.values(),key=lambda x:x["revenue"],reverse=True)
+    summary["daily_sales"]=[{"date":k,"revenue":daily_totals[k]} for k in sorted(daily_totals)]
     methods=db.table("payments").select("method,amount,sales!inner(organization_id,status,created_at)").eq("sales.organization_id",actor.organization_id).eq("sales.status","paid").gte("sales.created_at",date_from).lt("sales.created_at",date_to).execute().data
     payment_totals={}
     for payment in methods: payment_totals[payment["method"]]=payment_totals.get(payment["method"],0)+int(payment["amount"])
@@ -1391,7 +1426,7 @@ def production_conversion(body:ConversionIn,actor:Actor=Depends(require_actor)):
     except Exception as exc: raise HTTPException(400,"Не удалось провести переработку: проверьте остаток и товары") from exc
 
 class PayrollIn(BaseModel):
-    organization_id:str; membership_id:str; period_start:str; period_end:str; base_salary:int=Field(ge=0); bonus:int=Field(default=0,ge=0); deductions:int=Field(default=0,ge=0)
+    organization_id:str; membership_id:str; period_start:str; period_end:str; base_salary:int=Field(ge=0); bonus:int=Field(default=0,ge=0); deductions:int=Field(default=0,ge=0); note:str|None=Field(default=None,max_length=500)
 @app.get("/api/payroll")
 def payroll(actor:Actor=Depends(require_actor)):
     db=scoped_client(supabase,actor)
@@ -1410,18 +1445,40 @@ def payroll_create(body:PayrollIn,actor:Actor=Depends(require_actor)):
     member=db.table("memberships").select("id").eq("id",body.membership_id).eq("organization_id",actor.organization_id).eq("active",True).limit(1).execute().data
     if not member: raise HTTPException(404,"Сотрудник не найден")
     values=body.model_dump(); values["created_by"]=actor.user_id
-    return db.table("payroll_entries").insert(values).execute().data[0]
+    try: return db.table("payroll_entries").insert(values).execute().data[0]
+    except Exception as exc: raise HTTPException(409,"Начисление за этот период уже существует") from exc
 class PayrollStatus(BaseModel):
-    organization_id:str; status:str
+    organization_id:str; status:str|None=None; base_salary:int|None=Field(default=None,ge=0); bonus:int|None=Field(default=None,ge=0); deductions:int|None=Field(default=None,ge=0); note:str|None=Field(default=None,max_length=500)
 @app.patch("/api/payroll/{entry_id}")
 def payroll_status(entry_id:str,body:PayrollStatus,actor:Actor=Depends(require_actor)):
     db=scoped_client(supabase,actor)
     require_roles(actor,"owner","admin")
-    if body.organization_id!=actor.organization_id or body.status not in ("draft","approved","paid"): raise HTTPException(400,"Неверный статус")
-    data={"status":body.status,"paid_at":datetime.now(timezone.utc).isoformat() if body.status=="paid" else None}
-    rows=db.table("payroll_entries").update(data).eq("id",entry_id).eq("organization_id",actor.organization_id).execute().data
-    if not rows: raise HTTPException(404,"Начисление не найдено")
-    return rows[0]
+    if body.organization_id!=actor.organization_id: raise HTTPException(403)
+    current=db.table("payroll_entries").select("*").eq("id",entry_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not current: raise HTTPException(404,"Начисление не найдено")
+    row=current[0]; data={}
+    for field in ("base_salary","bonus","deductions","note"):
+        value=getattr(body,field)
+        if value is not None: data[field]=value
+    if any(x in data for x in ("base_salary","bonus","deductions","note")) and row["status"]!="draft": raise HTTPException(409,"Изменять можно только черновик")
+    if body.status is not None:
+        transitions={"draft":"approved","approved":"paid"}
+        if body.status!=row["status"] and transitions.get(row["status"])!=body.status: raise HTTPException(409,"Статус можно менять только: черновик → утверждено → выплачено")
+        data["status"]=body.status; data["paid_at"]=datetime.now(timezone.utc).isoformat() if body.status=="paid" else row.get("paid_at")
+    if not data: raise HTTPException(400,"Нет изменений")
+    return db.table("payroll_entries").update(data).eq("id",entry_id).eq("organization_id",actor.organization_id).execute().data[0]
+
+@app.delete("/api/payroll/{entry_id}")
+def payroll_delete(entry_id:str,actor:Actor=Depends(require_actor)):
+    db=scoped_client(supabase,actor); require_roles(actor,"owner","admin")
+    rows=db.table("payroll_entries").delete().eq("id",entry_id).eq("organization_id",actor.organization_id).eq("status","draft").execute().data
+    if not rows: raise HTTPException(409,"Удалить можно только черновик")
+    return {"ok":True}
+
+@app.get("/api/payroll/export")
+def payroll_export(actor:Actor=Depends(require_actor)):
+    rows=payroll(actor)
+    return _excel_response("Зарплата",["Сотрудник","Начало","Конец","Оклад","Премия","Удержания","К выплате","Статус","Комментарий"],[[x["employee_name"],x["period_start"],x["period_end"],x["base_salary"],x["bonus"],x["deductions"],x["base_salary"]+x["bonus"]-x["deductions"],x["status"],x.get("note") or ""] for x in rows],"payroll.xlsx")
 
 class CertificateIn(BaseModel):
     organization_id:str; code:str=Field(min_length=3,max_length=64); balance:int=Field(gt=0); expires_at:str|None=None; customer_id:str|None=None
