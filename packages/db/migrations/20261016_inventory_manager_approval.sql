@@ -36,6 +36,7 @@ begin
  if doc.id is null then raise exception 'inventory not found'; end if;
  if doc.status<>'pending_review' then raise exception 'inventory already reviewed'; end if;
  if not p_approve then
+  if coalesce(length(trim(p_reason)),0)=0 then raise exception 'rejection reason required'; end if;
   update public.inventory_docs set status='rejected',reviewed_at=now(),reviewed_by=p_actor,rejection_reason=nullif(trim(coalesce(p_reason,'')),'') where id=p_inventory;
   insert into public.audit_logs(organization_id,user_id,action,entity_type,entity_id,details) values(p_org,p_actor,'inventory.rejected','inventory_doc',p_inventory,jsonb_build_object('reason',p_reason));
   return 'rejected';
@@ -60,3 +61,4 @@ revoke execute on function private.review_inventory(uuid,uuid,boolean,text,uuid)
 grant usage on schema private to service_role;
 grant execute on function private.submit_inventory_for_review(uuid,uuid,text,jsonb,uuid) to service_role;
 grant execute on function private.review_inventory(uuid,uuid,boolean,text,uuid) to service_role;
+
