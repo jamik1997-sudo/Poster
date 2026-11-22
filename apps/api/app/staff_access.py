@@ -74,7 +74,7 @@ def invitation_create(body:InvitationCreate,actor:Actor=Depends(require_actor)):
 @router.get("/employees/invitations")
 def invitations(actor:Actor=Depends(require_actor)):
     require_roles(actor,"owner","admin")
-    return supabase.table("employee_invites").select("id,email,role,expires_at,accepted_at,created_at").eq("organization_id",actor.organization_id).order("created_at",desc=True).limit(100).execute().data
+    return supabase.table("employee_invites").select("id,email,role,job_role_id,location_ids,expires_at,accepted_at,created_at").eq("organization_id",actor.organization_id).order("created_at",desc=True).limit(100).execute().data
 
 @router.delete("/employees/invitations/{invitation_id}")
 def invitation_revoke(invitation_id:str,actor:Actor=Depends(require_actor)):
