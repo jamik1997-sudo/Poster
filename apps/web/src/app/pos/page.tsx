@@ -42,7 +42,7 @@ type ReceiptSettings = {
     footer: string;
     print_automatically: boolean;
   };
-  payment?:{enabled_methods?:string[];online_provider?:string};
+  payment?:{enabled_methods?:string[]};
   fiscal?:{enabled?:boolean;provider?:string};
 };
 export default function Pos() {
@@ -64,7 +64,7 @@ export default function Pos() {
     }),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
-  const [online,setOnline]=useState(true),[pending,setPending]=useState(0),[enabledMethods,setEnabledMethods]=useState(["cash","card","mixed","other"]);
+  const [online,setOnline]=useState(true),[pending,setPending]=useState(0),[enabledMethods,setEnabledMethods]=useState(["cash","card","mixed"]);
   const [discountPercent, setDiscountPercent] = useState(0),
     [method, setMethod] = useState("cash"),
     [cashAmount, setCashAmount] = useState(0),
@@ -127,7 +127,7 @@ export default function Pos() {
         setModifierMap(mods);setModifiersReady(true);
         setSetup(s);
         setReceipt(cfg.receipt);
-        setEnabledMethods(cfg.payment?.enabled_methods?.length?cfg.payment.enabled_methods:["cash","card","mixed","other"]);
+        setEnabledMethods((cfg.payment?.enabled_methods||["cash","card","mixed"]).filter(x=>["cash","card","mixed"].includes(x)));
         setCustomers(clients);
         setCertificates(
           certs.filter(
@@ -139,7 +139,7 @@ export default function Pos() {
         localStorage.setItem("poster-last-org",c.organization_id);
         await cacheSet("pos:"+c.organization_id,{products:p,setup:s,receipt:cfg.receipt,customers:clients,certificates:certs,categories:cats,modifierMap:mods,enabledMethods:cfg.payment?.enabled_methods});
       })
-      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[];categories?:{id:string;name:string}[];modifierMap?:ModifierMap;enabledMethods?:string[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setCategories(cached.categories||[]);setModifierMap(cached.modifierMap||{groups:[],links:[]});setModifiersReady(!!cached.modifierMap);setSetup(cached.setup);setReceipt(cached.receipt);setEnabledMethods(cached.enabledMethods||["cash","card","mixed","other"]);setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
+      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[];categories?:{id:string;name:string}[];modifierMap?:ModifierMap;enabledMethods?:string[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setCategories(cached.categories||[]);setModifierMap(cached.modifierMap||{groups:[],links:[]});setModifiersReady(!!cached.modifierMap);setSetup(cached.setup);setReceipt(cached.receipt);setEnabledMethods((cached.enabledMethods||["cash","card","mixed"]).filter(x=>["cash","card","mixed"].includes(x)));setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
   }, [router]);
   const sellable=products.filter(p=>p.product_type==="product"||p.product_type==="dish");
   useEffect(()=>{if(!enabledMethods.includes(method))setMethod(enabledMethods[0]||"cash")},[enabledMethods,method]);
@@ -174,7 +174,6 @@ export default function Pos() {
   async function pay() {
     if (!setup || !org || !subtotal || loyaltyPending) return;
     if(customer&&!navigator.onLine){setMessage("Для расчёта лояльности подключитесь к интернету");return;}
-    if(["click","payme","uzum"].includes(method)&&!navigator.onLine){setMessage("Онлайн-оплата недоступна без интернета");return;}
     setBusy(true);
     setMessage("");
     try {
@@ -410,10 +409,6 @@ export default function Pos() {
                 {enabledMethods.includes("cash")&&<option value="cash">Наличные</option>}
                 {enabledMethods.includes("card")&&<option value="card">Карта</option>}
                 {enabledMethods.includes("mixed")&&<option value="mixed">Смешанная</option>}
-                {enabledMethods.includes("other")&&<option value="other">Сертификат</option>}
-                {enabledMethods.includes("click")&&<option value="click">Click</option>}
-                {enabledMethods.includes("payme")&&<option value="payme">Payme</option>}
-                {enabledMethods.includes("uzum")&&<option value="uzum">Uzum</option>}
               </select>
             </label>
             {customer&&quote?.enabled&&<label>Оплата бонусами (доступно {quote.balance.toLocaleString("ru-RU")}, до {quote.max_payment_percent}%)<input type="number" min="0" max={maxBonus} step="1" value={bonusUsed} disabled={method==="other"} onChange={e=>setBonusAmount(+e.target.value)}/></label>}

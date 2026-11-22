@@ -724,9 +724,7 @@ class AdministrationSettings(BaseModel):
     production_on_sale:bool=True
     require_comment_for_cancellation:bool=True
 class PaymentSettings(BaseModel):
-    enabled_methods:list[str]=Field(default_factory=lambda:["cash","card","mixed","other"],max_length=12)
-    online_provider:str="none"
-    merchant_id:str=Field(default="",max_length=120)
+    enabled_methods:list[str]=Field(default_factory=lambda:["cash","card","mixed"],min_length=1,max_length=3)
 class OrganizationSettingsIn(BaseModel):
     organization_id:str
     orders:OrdersSettings
@@ -752,8 +750,7 @@ def organization_settings_save(body:OrganizationSettingsIn,actor:Actor=Depends(r
     else:
         raise HTTPException(400,"Неверный часовой пояс")
     if body.receipt.paper_width not in (58,80): raise HTTPException(400,"Поддерживается чек 58 или 80 мм")
-    if body.payment.online_provider not in ("none","click","payme","uzum","terminal"): raise HTTPException(400,"Неподдерживаемый платёжный провайдер")
-    allowed_methods={"cash","card","mixed","other","click","payme","uzum"}
+    allowed_methods={"cash","card","mixed"}
     if not body.payment.enabled_methods or not set(body.payment.enabled_methods).issubset(allowed_methods): raise HTTPException(400,"Неверные способы оплаты")
     from datetime import datetime,timezone
     values=body.model_dump(); values.pop("organization_id"); values["organization_id"]=actor.organization_id; values["updated_at"]=datetime.now(timezone.utc).isoformat()
