@@ -75,7 +75,7 @@ export default function Pos() {
   const [lastPaid,setLastPaid]=useState<{receipt_no:number;lines:{name:string;labels:string[];quantity:number;price:number}[];subtotal:number;discount:number;total:number;bonus:number;date:string;customer:string}|null>(null);
   const [categories,setCategories]=useState<{id:string;name:string}[]>([]);
   const [category,setCategory]=useState("home");
-  const [workspace,setWorkspace]=useState<{title:string;src:string}|null>(null);
+  const [workspace,setWorkspace]=useState<{title:string;src:string;wide?:boolean}|null>(null);
   const [loyalty,setLoyalty]=useState<(LoyaltyQuote&{customer:string;subtotal:number})|null>(null),[bonusAmount,setBonusAmount]=useState(0),[loyaltyError,setLoyaltyError]=useState("");
   const [variantProduct,setVariantProduct]=useState<Product|null>(null);
   const router = useRouter();
@@ -273,31 +273,29 @@ export default function Pos() {
           <button onClick={() => setTools((v) => !v)}>☰</button>
         </div>
         {tools && (
-          <div className="posTools">
-            <button onClick={() => {setWorkspace({title:"Заказы",src:"/cafe/orders"});setTools(false)}}>Заказы</button>
-            <button onClick={() => {setWorkspace({title:"Карта зала",src:"/cafe/tables"});setTools(false)}}>
-              Карта зала
-            </button>
-            <button onClick={() => {setWorkspace({title:"Архив чеков",src:"/sales"});setTools(false)}}>Архив чеков</button>
-            <button onClick={() => {setWorkspace({title:"Инвентаризация",src:"/inventory?tab=inventory"});setTools(false)}}>
-              Инвентаризация
-            </button>
-            <button onClick={() => {setWorkspace({title:"Поставка",src:"/inventory?tab=supply"});setTools(false)}}>
-              Поставка
-            </button>
-            <button
-              onClick={() =>
-                setMessage("Команда открытия денежного ящика отправлена")
-              }
-            >
-              Открыть денежный ящик
-            </button>
-            <button onClick={() => {setWorkspace({title:"Отчёт по смене",src:"/reports?view=shifts"});setTools(false)}}>
-              Отчёт по смене
-            </button>
-            <button onClick={() => {setWorkspace({title:"Управление заведением",src:"/dashboard"});setTools(false)}}>
-              Админ-панель
-            </button>
+          <div className="posTools" role="dialog" aria-label="Функции кассы">
+            <header><b>Функции</b><button aria-label="Закрыть" onClick={()=>setTools(false)}>×</button></header>
+            <small>ЗАКАЗЫ</small><div className="posToolGrid">
+              <button onClick={()=>{setWorkspace({title:"Заказы",src:"/cafe/orders?embedded=1",wide:true});setTools(false)}}><span>▤</span>Заказы</button>
+              <button onClick={()=>{setWorkspace({title:"Архив чеков",src:"/sales?embedded=1",wide:true});setTools(false)}}><span>▧</span>Архив чеков</button>
+              <button onClick={()=>{setWorkspace({title:"Карта зала",src:"/cafe/tables?embedded=1",wide:true});setTools(false)}}><span>▦</span>Карта зала</button>
+            </div>
+            <small>ПРИЛОЖЕНИЯ</small><div className="posToolGrid">
+              <button onClick={()=>{setWorkspace({title:"Инвентаризация",src:"/inventory?tab=inventory&embedded=1",wide:true});setTools(false)}}><span>✓</span>Инвентаризация</button>
+              <button onClick={()=>{setWorkspace({title:"Поставка",src:"/inventory?tab=supply&create=1&embedded=1",wide:true});setTools(false)}}><span>□</span>Поставка</button>
+              <button onClick={()=>{setWorkspace({title:"Накладная с фото",src:"/inventory?tab=supply&create=1&embedded=1",wide:true});setTools(false)}}><span>Ai</span>Накладная с фото</button>
+            </div>
+            <small>КАССОВАЯ СМЕНА</small><div className="posToolGrid">
+              <button onClick={()=>{setWorkspace({title:"Кассовая смена",src:"/reports?view=shifts&embedded=1"});setTools(false)}}><span>⌁</span>Закрыть смену</button>
+              <button onClick={()=>{setWorkspace({title:"Транзакции",src:"/finance?view=transactions&create=1&embedded=1"});setTools(false)}}><span>＋</span>Создать транзакцию</button>
+            </div>
+            <small>ОБОРУДОВАНИЕ И ДРУГОЕ</small><div className="posToolGrid">
+              <button onClick={()=>{setWorkspace({title:"Устройства",src:"/devices?embedded=1"});setTools(false)}}><span>▣</span>Устройства</button>
+              <button onClick={()=>{setMessage("Команда открытия денежного ящика отправлена");setTools(false)}}><span>▭</span>Открыть денежный ящик</button>
+              <button onClick={()=>{setWorkspace({title:"Отчёт по продажам",src:"/reports?view=receipts&embedded=1",wide:true});setTools(false)}}><span>▤</span>Составить отчёт</button>
+              <button onClick={()=>{setMessage("Меню готово к сортировке");setTools(false)}}><span>▦</span>Режим сортировки</button>
+              <button onClick={()=>{void refreshCatalog();setTools(false)}}><span>↻</span>Обновить меню</button>
+            </div>
           </div>
         )}
         <div className="cats">
@@ -463,7 +461,7 @@ export default function Pos() {
         </div>
       </aside>
       {printSaleId&&<ReceiptPreview org={org} saleId={printSaleId} original autoPrint={receipt.print_automatically} onClose={()=>setPrintSaleId("")}/>}
-      {workspace&&<div className="posWorkspace"><header><div><b>{workspace.title}</b><small>Рабочий раздел кассы</small></div><button autoFocus onClick={()=>setWorkspace(null)}>Вернуться в кассу ×</button></header><iframe title={workspace.title} src={workspace.src}/></div>}
+      {workspace&&<div className="posWorkspaceBackdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setWorkspace(null)}}><section className={"posWorkspace "+(workspace.wide?"wide":"")} role="dialog" aria-modal="true" aria-label={workspace.title}><header><b>{workspace.title}</b><button autoFocus aria-label="Закрыть" onClick={()=>setWorkspace(null)}>×</button></header><iframe title={workspace.title} src={workspace.src}/></section></div>}
       {weightProduct&&<div className="drawerBackdrop"><section className="editorDrawer formGrid" role="dialog" aria-modal="true" aria-label="Вес товара"><h2>{weightProduct.name}</h2><label>Количество<input autoFocus type="number" min=".001" max="1000000" step=".001" value={weight} onChange={e=>setWeight(e.target.value)}/></label><button className="primary" disabled={!Number.isFinite(+weight)||+weight<=0||+weight>1000000} onClick={()=>{const p=weightProduct;setWeightProduct(null);configure(p)}}>Добавить</button><button onClick={()=>setWeightProduct(null)}>Отмена</button></section></div>}
 
     </main>
