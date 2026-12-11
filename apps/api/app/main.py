@@ -450,7 +450,7 @@ def sales(limit:int=100,actor:Actor=Depends(require_actor)):
 def report_shifts(date_from:str,date_to:str,actor:Actor=Depends(require_actor)):
     db=scoped_client(supabase,actor)
     require_roles(actor,"owner","admin","manager")
-    return db.table("shifts").select("id,status,opened_at,closed_at,opening_cash,closing_cash,locations(name)").eq("organization_id",actor.organization_id).gte("opened_at",date_from).lt("opened_at",date_to).order("opened_at",desc=True).limit(500).execute().data
+    return db.table("shifts").select("id,status,opened_at,closed_at,opening_cash,closing_cash,closing_expected_cash,locations(name)").eq("organization_id",actor.organization_id).gte("opened_at",date_from).lt("opened_at",date_to).order("opened_at",desc=True).limit(500).execute().data
 
 @app.get("/api/customers")
 def customers(include_archived:bool=False,actor:Actor=Depends(require_actor)):
@@ -815,7 +815,7 @@ def open_shift(body:ShiftOpen,actor:Actor=Depends(require_actor)):
     db=scoped_client(supabase,actor)
     require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
-    exists=db.table("shifts").select("id").eq("location_id",body.location_id).eq("status","open").limit(1).execute().data
+    exists=db.table("shifts").select("id,location_id,opening_cash").eq("organization_id",actor.organization_id).eq("location_id",body.location_id).eq("status","open").limit(1).execute().data
     if exists: return exists[0]
     return db.table("shifts").insert({"organization_id":actor.organization_id,"location_id":body.location_id,"opened_by":actor.user_id,"opening_cash":body.opening_cash}).execute().data[0]
 
@@ -843,6 +843,19 @@ def create_sale(body:SaleCreate,actor:Actor=Depends(require_actor),idempotency_k
     db=scoped_client(supabase,actor)
     require_roles(actor,"owner","admin","manager","cashier","seller","waiter")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
+    if idempotency_key and idempotency_key.startswith("posv2_"):
+        try:
+            return supabase.rpc("pos_checkout_once",{
+                "p_key":idempotency_key,"p_org":actor.organization_id,"p_location":body.location_id,
+                "p_warehouse":body.warehouse_id,"p_shift":body.shift_id,"p_customer":body.customer_id,
+                "p_certificate":body.certificate_id,"p_discount":body.discount,
+                "p_lines":[x.model_dump() for x in body.lines],
+                "p_payments":[x.model_dump() for x in body.payments],"p_actor":actor.user_id,
+            }).execute().data
+        except Exception as exc:
+            if getattr(exc,"code",None)=="22023":
+                raise HTTPException(409,"Номер запроса уже использован для другого чека") from exc
+            raise HTTPException(400,"Не удалось подтвердить чек. Проверьте очередь кассы") from exc
     try:
         if idempotency_key:
             cached=supabase.schema("private").rpc("reserve_idempotency",{"p_org":actor.organization_id,"p_key":idempotency_key}).execute().data
@@ -877,7 +890,7 @@ def refund_sale(sale_id:str,body:RefundIn,actor:Actor=Depends(require_actor)):
     sale=db.table("sales").select("organization_id").eq("id",sale_id).single().execute().data
     if not sale or sale["organization_id"]!=actor.organization_id: raise HTTPException(404,"Чек не найден")
     try:
-        supabase.rpc("refund_sale_atomic",{"p_sale":sale_id,"p_warehouse":body.warehouse_id,"p_actor":actor.user_id}).execute()
+        supabase.rpc("pos_refund_locked",{"p_org":actor.organization_id,"p_sale":sale_id,"p_warehouse":body.warehouse_id,"p_actor":actor.user_id}).execute()
         return {"id":sale_id,"status":"refunded"}
     except Exception as exc:
         raise HTTPException(400,"Возврат не выполнен") from exc
@@ -938,16 +951,34 @@ def bootstrap_business(body:BootstrapIn,user_id:str=Depends(require_user)):
 class ShiftClose(BaseModel):
     organization_id:str
     closing_cash:int=Field(ge=0)
+    expected_cash:int
+
+@app.get("/api/shifts/{shift_id}/cash-summary")
+def shift_cash_summary(shift_id:str,actor:Actor=Depends(require_actor)):
+    require_roles(actor,"owner","admin","manager","cashier","seller")
+    rows=scoped_client(supabase,actor).table("shifts").select("id").eq("id",shift_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not rows: raise HTTPException(404,"Смена не найдена")
+    return supabase.rpc("pos_shift_cash_summary",{
+        "p_org":actor.organization_id,"p_shift":shift_id,"p_actor":actor.user_id,
+    }).execute().data
 
 @app.post("/api/shifts/{shift_id}/close")
 def close_shift(shift_id:str,body:ShiftClose,actor:Actor=Depends(require_actor)):
-    db=scoped_client(supabase,actor)
     require_roles(actor,"owner","admin","manager","cashier","seller")
     if body.organization_id!=actor.organization_id: raise HTTPException(403,"Организация не совпадает")
-    rows=db.table("shifts").select("id,status").eq("id",shift_id).eq("organization_id",actor.organization_id).limit(1).execute().data
-    if not rows or rows[0]["status"]!="open": raise HTTPException(400,"Смена уже закрыта или не найдена")
-    from datetime import datetime, timezone
-    return db.table("shifts").update({"status":"closed","closing_cash":body.closing_cash,"closed_by":actor.user_id,"closed_at":datetime.now(timezone.utc).isoformat()}).eq("id",shift_id).execute().data[0]
+    rows=scoped_client(supabase,actor).table("shifts").select("id").eq("id",shift_id).eq("organization_id",actor.organization_id).limit(1).execute().data
+    if not rows: raise HTTPException(404,"Смена не найдена")
+    try:
+        return supabase.rpc("pos_close_shift",{
+            "p_org":actor.organization_id,"p_shift":shift_id,"p_actor":actor.user_id,
+            "p_actual":body.closing_cash,"p_expected":body.expected_cash,
+        }).execute().data
+    except Exception as exc:
+        if getattr(exc,"code",None)=="22023":
+            raise HTTPException(409,"Сумма в кассе изменилась. Обновите сверку") from exc
+        if getattr(exc,"message",None)=="Смена уже закрыта":
+            raise HTTPException(409,"Смена уже закрыта") from exc
+        raise HTTPException(400,"Не удалось закрыть смену") from exc
 
 
 class CategoryIn(BaseModel):
@@ -1209,6 +1240,14 @@ def finance_movement_create(body:CashMovementIn,actor:Actor=Depends(require_acto
     if body.shift_id:
         valid=db.table("shifts").select("id").eq("id",body.shift_id).eq("organization_id",actor.organization_id).execute().data
         if not valid: raise HTTPException(400,"Смена не найдена")
+        if body.account_id: raise HTTPException(400,"Операцию по счёту нельзя включить в кассу смены")
+        try:
+            return supabase.rpc("pos_record_shift_cash",{
+                "p_org":actor.organization_id,"p_shift":body.shift_id,"p_actor":actor.user_id,
+                "p_kind":body.movement_type,"p_amount":body.amount,"p_category":body.category,"p_note":body.note,
+            }).execute().data
+        except Exception as exc:
+            raise HTTPException(400,"Не удалось сохранить операцию открытой смены") from exc
     values=body.model_dump(); values["created_by"]=actor.user_id
     return db.table("cash_movements").insert(values).execute().data[0]
 

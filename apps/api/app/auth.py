@@ -51,7 +51,7 @@ def pin_route_allowed(path,method):
     read=method in ("GET","HEAD")
     if path in ("/api/me","/api/setup","/api/pos/staff","/api/pos/session/logout"):return True
     if path.startswith("/api/pos/loyalty-quote"):return read
-    if read and path in ("/api/products","/api/categories","/api/settings","/api/customers","/api/certificates","/api/finance/categories"):return True
+    if read and path in ("/api/products","/api/categories","/api/pos/modifier-map","/api/settings","/api/customers","/api/certificates","/api/finance/categories"):return True
     if path=="/api/customers" and method=="POST":return True
     if path=="/api/finance/movements" and method=="POST":return True
     if path.startswith(("/api/sales","/api/shifts","/api/kds")):return True
