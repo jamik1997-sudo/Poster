@@ -47,6 +47,7 @@ type Shift = {
   closed_at?: string;
   opening_cash: number;
   closing_cash?: number;
+  closing_expected_cash?: number;
   locations?: { name: string };
 };
 const money = (n: number) => (n || 0).toLocaleString("ru-RU") + " UZS",
@@ -540,7 +541,9 @@ function ReportsPage() {
                   <th>Заведение</th>
                   <th>Статус</th>
                   <th>В кассе при открытии</th>
-                  <th>При закрытии</th>
+                  <th>Ожидалось</th>
+                  <th>Фактически</th>
+                  <th>Расхождение</th>
                 </tr>
               </thead>
               <tbody>
@@ -555,9 +558,9 @@ function ReportsPage() {
                     <td>{x.locations?.name || "—"}</td>
                     <td>{x.status === "open" ? "Открыта" : "Закрыта"}</td>
                     <td>{money(x.opening_cash)}</td>
-                    <td>
-                      {x.closing_cash == null ? "—" : money(x.closing_cash)}
-                    </td>
+                    <td>{x.closing_expected_cash == null ? "—" : money(x.closing_expected_cash)}</td>
+                    <td>{x.closing_cash == null ? "—" : money(x.closing_cash)}</td>
+                    <td>{x.closing_cash == null || x.closing_expected_cash == null ? "—" : money(x.closing_cash-x.closing_expected_cash)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -4,10 +4,10 @@ import{supabase}from"@/lib/supabase";
 import{getPosSession,clearPosSession}from"@/lib/posSession";
 import PosModifierChooser,{type ModifierMap,type PosModifier} from "@/components/PosModifierChooser";
 import PosCashMovement from "@/components/PosCashMovement";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, getContext } from "@/lib/api";
-import { cacheGet, cacheSet, enqueue, flushQueue, queueSize, Queued } from "@/lib/offline";
+import { cacheGet, cacheSet, enqueue, flushQueue, queueSize, Queued, withOutboxLock } from "@/lib/offline";
 type Product = {
   id: string;
   name: string;
@@ -32,8 +32,11 @@ type Certificate = {
 type Setup = {
   locations: { id: string; name: string }[];
   warehouses: { id: string; name: string; location_id: string }[];
-  open_shifts: { id: string; location_id: string }[];
+  open_shifts: Shift[];
 };
+type Shift={id:string;location_id:string;opening_cash?:number};
+type SaleAck={id:string;receipt_no:number};
+type CashSummary={id:string;opening_cash:number|null;cash_sales:number;cash_in:number;cash_out:number;expected_cash:number|null;closing_cash:number|null;cash_difference:number|null;status:"open"|"closed"};
 type ReceiptSettings = {
   receipt: {
     header?:string;address?:string;phone?:string;wifi_name?:string;wifi_password?:string;logo_url?:string;show_customer?:boolean;
@@ -55,6 +58,7 @@ export default function Pos() {
     [cart, setCart] = useState<Record<string, number>>({}),
     [q, setQ] = useState(""),
     [org, setOrg] = useState(""),
+    [actorId,setActorId]=useState(""),
     [setup, setSetup] = useState<Setup | null>(null),
     [receipt, setReceipt] = useState<ReceiptSettings["receipt"]>({
       paper_width: 80,
@@ -79,6 +83,49 @@ export default function Pos() {
   const [loyalty,setLoyalty]=useState<(LoyaltyQuote&{customer:string;subtotal:number})|null>(null),[bonusAmount,setBonusAmount]=useState(0),[loyaltyError,setLoyaltyError]=useState("");
   const [variantProduct,setVariantProduct]=useState<Product|null>(null);
   const router = useRouter();
+  const action=useRef(false);
+  const [shiftSummary,setShiftSummary]=useState<CashSummary|null>(null),[actualCash,setActualCash]=useState(""),
+    [shiftError,setShiftError]=useState(""),[shiftBusy,setShiftBusy]=useState(false);
+  async function updateShiftCache(next:Setup){
+    setSetup(next);
+    const saved=await cacheGet<Record<string,unknown>>("pos:"+org);
+    if(saved)await cacheSet("pos:"+org,{...saved,setup:next});
+  }
+  async function loadShiftSummary(preserveActual=false){
+    if(action.current)return;
+    action.current=true;setShiftBusy(true);setShiftError("");setTools(false);
+    try{
+      if(!navigator.onLine)throw new Error("Подключитесь к интернету для сверки смены");
+      if(Object.values(cart).some(n=>n>0))throw new Error("Сначала завершите текущий чек");
+      if(await queueSize(org))throw new Error("Сначала синхронизируйте все чеки в очереди");
+      const fresh=await api<Setup>("/api/setup",org);
+      await updateShiftCache(fresh);
+      const shiftId=preserveActual?shiftSummary?.id:fresh.open_shifts.find(x=>x.location_id===fresh.locations[0]?.id)?.id;
+      if(!shiftId)throw new Error("У этой кассы нет открытой смены");
+      setShiftSummary(await api<CashSummary>("/api/shifts/"+shiftId+"/cash-summary",org));
+      if(!preserveActual)setActualCash("");
+    }catch(e){
+      const error=e instanceof Error?e.message:"Не удалось открыть сверку";
+      if(preserveActual)setShiftError(error);else setMessage(error);
+    }finally{action.current=false;setShiftBusy(false)}
+  }
+  async function finishShift(){
+    if(!shiftSummary||shiftSummary.expected_cash===null||action.current||!/^\d+$/.test(actualCash)||!Number.isSafeInteger(Number(actualCash)))return;
+    action.current=true;setShiftBusy(true);setShiftError("");
+    try{
+      if(!navigator.onLine)throw new Error("Для закрытия смены подключитесь к интернету");
+      const result=await withOutboxLock(async()=>{
+        if(await queueSize(org))throw new Error("Сначала синхронизируйте все чеки в очереди");
+        const closed=await api<CashSummary>("/api/shifts/"+shiftSummary.id+"/close",org,{
+          method:"POST",body:JSON.stringify({organization_id:org,closing_cash:Number(actualCash),expected_cash:shiftSummary.expected_cash}),
+        });
+        if(setup)await updateShiftCache({...setup,open_shifts:setup.open_shifts.filter(x=>x.id!==closed.id)});
+        return closed;
+      });
+      setShiftSummary(result);
+    }catch(e){setShiftError(e instanceof Error?e.message:"Не удалось закрыть смену");}
+    finally{action.current=false;setShiftBusy(false)}
+  }
   async function refreshCatalog(){
     if(!org||!navigator.onLine)return;
     if(Object.values(cart).some(n=>n>0)){setMessage("Завершите чек перед обновлением меню");return;}
@@ -95,25 +142,27 @@ export default function Pos() {
     window.addEventListener("focus",refresh);window.addEventListener("online",refresh);
     return()=>{window.removeEventListener("focus",refresh);window.removeEventListener("online",refresh)};
   },[org,cart]);
-  async function sync() {
-    if (!org) return;
-    const left = await flushQueue((x: Queued) =>
-      api(x.path, x.organizationId, x.init),
-    );
-    setPending(left);
-    if (left === 0) setMessage("Offline-операции синхронизированы");
-    else setMessage(`Не синхронизировано операций: ${left}`);
+  async function sync(target?:string){
+    if(!org||!actorId||!navigator.onLine)return;
+    try{
+      const out=await flushQueue((x:Queued)=>api<SaleAck>(x.path,x.organizationId,x.init),org,actorId);
+      setPending(out.pending);
+      if(out.pending)setMessage("В очереди чеков: "+out.pending+(out.error?". "+out.error:"")+". Не оформляйте их повторно.");
+      else if(!target||!out.results.has(target))setMessage("Чеки синхронизированы");
+      return target?out.results.get(target):undefined;
+    }catch(e){setMessage("Не удалось проверить очередь. Не оформляйте чек повторно.");}
   }
   useEffect(() => {
-    setOnline(navigator.onLine);void queueSize().then(setPending);
+    setOnline(navigator.onLine);void queueSize(org||undefined).then(setPending);
+    if(org&&actorId&&navigator.onLine)void queueSize(org).then(n=>{if(n)void sync()});
     const on=()=>{setOnline(true);void sync()},off=()=>setOnline(false);
     window.addEventListener("online",on);window.addEventListener("offline",off);
     return()=>{window.removeEventListener("online",on);window.removeEventListener("offline",off)};
-  }, [org]);
+  }, [org,actorId]);
   useEffect(() => {
     getContext()
       .then(async (c) => {
-        setOrg(c.organization_id);
+        setOrg(c.organization_id);setActorId(c.user_id);
         const [p, s, cfg, clients, certs, cats, mods] = await Promise.all([
           api<Product[]>("/api/products", c.organization_id),
           api<Setup>("/api/setup", c.organization_id),
@@ -138,9 +187,9 @@ export default function Pos() {
           ),
         );
         localStorage.setItem("poster-last-org",c.organization_id);
-        await cacheSet("pos:"+c.organization_id,{products:p,setup:s,receipt:cfg.receipt,customers:clients,certificates:certs,categories:cats,modifierMap:mods,enabledMethods:cfg.payment?.enabled_methods});
+        await cacheSet("pos:"+c.organization_id,{products:p,setup:s,actorId:c.user_id,receipt:cfg.receipt,customers:clients,certificates:certs,categories:cats,modifierMap:mods,enabledMethods:cfg.payment?.enabled_methods});
       })
-      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[];categories?:{id:string;name:string}[];modifierMap?:ModifierMap;enabledMethods?:string[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setProducts(cached.products);setCategories(cached.categories||[]);setModifierMap(cached.modifierMap||{groups:[],links:[]});setModifiersReady(!!cached.modifierMap);setSetup(cached.setup);setReceipt(cached.receipt);setEnabledMethods((cached.enabledMethods||["cash","card","mixed"]).filter(x=>["cash","card","mixed"].includes(x)));setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
+      .catch(async() => {const organizationId=localStorage.getItem("poster-last-org");if(!organizationId)return router.replace("/login");const cached=await cacheGet<{products:Product[];setup:Setup;actorId?:string;receipt:ReceiptSettings["receipt"];customers:Customer[];certificates:Certificate[];categories?:{id:string;name:string}[];modifierMap?:ModifierMap;enabledMethods?:string[]}>("pos:"+organizationId);if(!cached)return router.replace("/login");setOrg(organizationId);setActorId(getPosSession(organizationId)?.user_id||cached.actorId||"");setProducts(cached.products);setCategories(cached.categories||[]);setModifierMap(cached.modifierMap||{groups:[],links:[]});setModifiersReady(!!cached.modifierMap);setSetup(cached.setup);setReceipt(cached.receipt);setEnabledMethods((cached.enabledMethods||["cash","card","mixed"]).filter(x=>["cash","card","mixed"].includes(x)));setCustomers(cached.customers);setCertificates(cached.certificates.filter(x=>x.active&&(!x.expires_at||new Date(x.expires_at)>=new Date())));setMessage("Нет интернета: загружены локальные данные")});
   }, [router]);
   const sellable=products.filter(p=>p.product_type==="product"||p.product_type==="dish");
   useEffect(()=>{if(!enabledMethods.includes(method))setMethod(enabledMethods[0]||"cash")},[enabledMethods,method]);
@@ -174,8 +223,9 @@ export default function Pos() {
   const change = (id: string, d: number) =>
     setCart((c) => ({ ...c, [id]: Math.max(0, (c[id] || 0) + d) }));
   async function pay() {
-    if (!setup || !org || !subtotal || loyaltyPending) return;
+    if (!setup || !org || !actorId || !subtotal || loyaltyPending || action.current) return;
     if(customer&&!navigator.onLine){setMessage("Для расчёта лояльности подключитесь к интернету");return;}
+    action.current=true;
     setBusy(true);
     setMessage("");
     try {
@@ -186,8 +236,8 @@ export default function Pos() {
         setup.warehouses[0];
       if (!warehouse) throw new Error("Нет склада");
       let shift = setup.open_shifts.find((s) => s.location_id === location.id);
-      if (!shift&&navigator.onLine)
-        shift = await api<{ id: string; location_id: string }>(
+      if (!shift&&navigator.onLine){
+        shift = await api<Shift>(
           "/api/shifts",
           org,
           {
@@ -199,6 +249,9 @@ export default function Pos() {
             }),
           },
         );
+        shift={...shift,location_id:location.id};
+        await updateShiftCache({...setup,open_shifts:[...setup.open_shifts,shift]});
+      }
       if(!shift)throw new Error("Для офлайн-продажи сначала откройте смену при подключённом интернете");
       const lines = cartRows.map(p=>({product_id:p.product_id,quantity:cart[p.id],discount:0,modifier_ids:p.modifier_ids}));
       const payments =
@@ -225,30 +278,30 @@ export default function Pos() {
           payments,
         }),
       };
-      if (!navigator.onLine) {
-        await enqueue("/api/sales", org, init);
-        setCart({});setCartItems({});setPending(await queueSize());
-        setMessage(
-          "Нет интернета: чек сохранён в очередь (" + (await queueSize()) + ")",
-        );
-        return;
-      }
-      const sale = await api<{ id:string;receipt_no: number }>("/api/sales", org, {
-        ...init,
-        headers: { "Idempotency-Key": crypto.randomUUID() },
+      const shiftId=shift.id;
+      const key=await withOutboxLock(async()=>{
+        const cached=await cacheGet<{setup:Setup}>("pos:"+org);
+        if(cached&&!cached.setup.open_shifts.some(x=>x.id===shiftId))throw new Error("Смена уже не открыта. Обновите кассу");
+        if(navigator.onLine&&await queueSize(org))throw new Error("Сначала синхронизируйте предыдущий чек. Не пробивайте его повторно.");
+        return enqueue("/api/sales",org,init,actorId);
       });
+      // At this point the checkout is durable. Clear the cart instead of
+      // offering a second checkout after an ambiguous network failure.
+      setCart({});setCartItems({});setDiscountPercent(0);setCustomer("");setBonusAmount(0);
+      setLoyalty(null);setCertificate("");setLastReceipt(null);setLastSaleId("");
+      setMessage("Чек сохранён в очередь. Не оформляйте его повторно.");
+      setPending(await queueSize(org));
+      if(!navigator.onLine)return;
+      const sale=await sync(key);
+      if(!sale)return;
       setLastPaid({receipt_no:sale.receipt_no,lines:cartRows.map(p=>({name:p.name,labels:p.labels,quantity:cart[p.id],price:p.price})),subtotal,discount,total,bonus:bonusUsed,date:new Date().toLocaleString("ru-RU"),customer:customers.find(c=>c.id===customer)?.name||""});
-      setCart({});setCartItems({});
-      setDiscountPercent(0);
-      setCustomer("");setBonusAmount(0);setLoyalty(null);
-      setCertificate("");
       setLastSaleId(sale.id);setLastReceipt(sale.receipt_no);
       setMessage("Чек №" + sale.receipt_no + " успешно оплачен");
       if (receipt.print_automatically) setPrintSaleId(sale.id);
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Ошибка оплаты");
     } finally {
-      setBusy(false);
+      action.current=false;setBusy(false);
     }
   }
   return (
@@ -286,7 +339,7 @@ export default function Pos() {
               <button onClick={()=>{setWorkspace({title:"Накладная с фото",src:"/inventory?tab=supply&create=1&embedded=1",wide:true});setTools(false)}}><span>Ai</span>Накладная с фото</button>
             </div>
             <small>КАССОВАЯ СМЕНА</small><div className="posToolGrid">
-              <button onClick={()=>{setWorkspace({title:"Кассовая смена",src:"/reports?view=shifts&embedded=1"});setTools(false)}}><span>⌁</span>Закрыть смену</button>
+              <button onClick={()=>void loadShiftSummary()} disabled={shiftBusy}><span>⌁</span>Закрыть смену</button>
               <button onClick={()=>{setWorkspace({title:"Транзакции",src:"/finance?view=transactions&create=1&embedded=1"});setTools(false)}}><span>＋</span>Создать транзакцию</button>
             </div>
             <small>ОБОРУДОВАНИЕ И ДРУГОЕ</small><div className="posToolGrid">
@@ -328,13 +381,13 @@ export default function Pos() {
       </section></div>}
       {modifierTarget&&<PosModifierChooser name={modifierTarget.name} price={modifierTarget.price} groups={groupsFor(modifierTarget)} onCancel={()=>setModifierTarget(null)} onConfirm={mods=>addConfigured(modifierTarget,mods)}/>}
       <aside className="cart">
-        <div className="cartHead"><PosCashMovement/>
+        <div className="cartHead"><PosCashMovement shiftId={setup?.open_shifts.find(s=>s.location_id===setup.locations[0]?.id)?.id}/>
           <div>
             {receipt.show_logo && <b className="posLogo receiptLogo">P</b>}
             <h2>Новый заказ</h2>
             <small>{setup?.locations[0]?.name || "Подключение..."}</small>
           </div>
-          <button onClick={sync}>⟳</button>
+          <button aria-label="Синхронизировать чеки" onClick={()=>void sync()}>⟳</button>
         </div>
         <div className="cartLines">
           {cartRows.map((p) => (
@@ -454,12 +507,25 @@ export default function Pos() {
           </div>
           {bonusUsed>0&&<p>Бонусами: {bonusUsed.toLocaleString("ru-RU")} сум · Деньгами: {moneyDue.toLocaleString("ru-RU")} сум</p>}
           <p className="receiptFooter">{receipt.footer}</p>
-          <button className="pay" disabled={!subtotal || busy || loyaltyPending} onClick={pay}>
+          <button className="pay" disabled={!subtotal || busy || loyaltyPending || shiftBusy || (online && pending>0)} onClick={pay}>
             {busy ? "Проведение..." : "Оплатить"}{" "}
             <b>{moneyDue.toLocaleString("ru-RU")} сум</b>
           </button>
         </div>
       </aside>
+      {shiftSummary&&<div className="drawerBackdrop"><section className="editorDrawer formGrid" role="dialog" aria-modal="true" aria-label="Закрытие смены">
+        <h2>{shiftSummary.status==="closed"?"Смена закрыта":"Закрытие смены"}</h2>
+        <p>При открытии: <b>{(shiftSummary.opening_cash??0).toLocaleString("ru-RU")} сум</b></p>
+        {shiftSummary.status==="open"&&<><p>Наличными по чекам: {shiftSummary.cash_sales.toLocaleString("ru-RU")} сум</p><p>Внесено: {shiftSummary.cash_in.toLocaleString("ru-RU")} сум · Расход: {shiftSummary.cash_out.toLocaleString("ru-RU")} сум</p></>}
+        <p>Ожидается в кассе: <b>{shiftSummary.expected_cash?.toLocaleString("ru-RU")??"—"} сум</b></p>
+        {shiftSummary.status==="open"?<label>Фактическая наличность<input type="number" min="0" step="1" value={actualCash} onChange={e=>setActualCash(e.target.value)} disabled={shiftBusy}/></label>:<p>Фактически: {(shiftSummary.closing_cash??0).toLocaleString("ru-RU")} сум</p>}
+        {shiftSummary.status==="open"&&/^\d+$/.test(actualCash)&&Number.isSafeInteger(Number(actualCash))&&<p>Расхождение: {(Number(actualCash)-(shiftSummary.expected_cash??0)).toLocaleString("ru-RU")} сум</p>}
+        {shiftSummary.status==="closed"&&<p>Расхождение: {shiftSummary.cash_difference?.toLocaleString("ru-RU")??"—"} сум</p>}
+        {shiftError&&<p role="alert">{shiftError}</p>}
+        {shiftSummary.status==="open"&&<><button className="primary" disabled={shiftBusy||shiftSummary.expected_cash===null||!/^\d+$/.test(actualCash)||!Number.isSafeInteger(Number(actualCash))} onClick={()=>void finishShift()}>Подтвердить закрытие</button>
+        <button disabled={shiftBusy} onClick={()=>void loadShiftSummary(true)}>Обновить сверку</button></>}
+        <button disabled={shiftBusy} onClick={()=>{setShiftSummary(null);setShiftError("")}}>Закрыть окно</button>
+      </section></div>}
       {printSaleId&&<ReceiptPreview org={org} saleId={printSaleId} original autoPrint={receipt.print_automatically} onClose={()=>setPrintSaleId("")}/>}
       {workspace&&<div className="posWorkspaceBackdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setWorkspace(null)}}><section className={"posWorkspace "+(workspace.wide?"wide":"")} role="dialog" aria-modal="true" aria-label={workspace.title}><header><b>{workspace.title}</b><button autoFocus aria-label="Закрыть" onClick={()=>setWorkspace(null)}>×</button></header><iframe title={workspace.title} src={workspace.src}/></section></div>}
       {weightProduct&&<div className="drawerBackdrop"><section className="editorDrawer formGrid" role="dialog" aria-modal="true" aria-label="Вес товара"><h2>{weightProduct.name}</h2><label>Количество<input autoFocus type="number" min=".001" max="1000000" step=".001" value={weight} onChange={e=>setWeight(e.target.value)}/></label><button className="primary" disabled={!Number.isFinite(+weight)||+weight<=0||+weight>1000000} onClick={()=>{const p=weightProduct;setWeightProduct(null);configure(p)}}>Добавить</button><button onClick={()=>setWeightProduct(null)}>Отмена</button></section></div>}
