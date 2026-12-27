@@ -1,5 +1,6 @@
 "use client";
 import {FormEvent,useEffect,useState} from "react";
+import {createPortal} from "react-dom";
 import {Sidebar} from "@/components/Sidebar";
 import {api,getContext} from "@/lib/api";
 
@@ -16,6 +17,8 @@ export default function Page(){
   const[connection,setConnection]=useState("system");
   const[address,setAddress]=useState("");
   const[message,setMessage]=useState("");
+  const[testReceipt,setTestReceipt]=useState<Device|null>(null);
+  const[testWidth,setTestWidth]=useState(80);
 
   async function load(o:string){
     const[r,d]=await Promise.all([api<Register[]>("/api/access/registers",o),api<Device[]>("/api/access/devices",o)]);
@@ -39,19 +42,24 @@ export default function Page(){
         setMessage("Сканер готов: установите курсор в поле штрихкода и отсканируйте товар.");
         return;
       }
+      if(x.device_type==="printer"){
+        const isWindows=/Windows/i.test(navigator.userAgent);
+        if(x.connection_type==="system"||(x.connection_type==="usb"&&isWindows)){
+          // A USB Xprinter installed as a Windows printer uses the system driver.
+          // Do not open its display name as a raw filesystem/COM path.
+          setTestReceipt(x);return;
+        }
+        if(x.connection_type==="usb")throw new Error("Прямое USB-подключение не поддерживается на этой платформе. Для Windows установите драйвер Xprinter и выберите системную печать.");
+        throw new Error("Прямое подключение к сетевому/Bluetooth-принтеру пока не реализовано. Используйте системную печать через установленный драйвер, если он доступен.");
+      }
       if(!("__TAURI_INTERNALS__" in window)){
-        if(x.device_type==="printer"&&x.connection_type==="system"){window.print();setMessage("Открыт системный диалог печати.");return}
-        throw new Error("USB/сетевые ESC/POS-команды доступны в Windows-приложении Poster POS.");
+        throw new Error("Команда устройства доступна только в приложении Poster POS.");
       }
       const{invoke}=await import("@tauri-apps/api/core");
       const device=x.settings.address;
       if(!device)throw new Error("Укажите путь или адрес устройства.");
       if(x.device_type==="cash_drawer")await invoke("open_drawer",{device});
-      else{
-        const encoder=new TextEncoder();
-        const body=Array.from(encoder.encode("Poster POS\nDevice test OK\n\n\n"));
-        await invoke("escpos_print",{device,data:[27,64,...body,29,86,0]});
-      }
+
       setMessage("Команда успешно отправлена: "+x.name);
     }catch(error){setMessage(error instanceof Error?error.message:"Не удалось проверить устройство")}
   }
@@ -59,12 +67,24 @@ export default function Page(){
   return <main className="shell"><Sidebar/><section className="content posterContent">
     <header className="posterHeader"><div><h1>Устройства кассы</h1><p>Принтеры 58/80 мм, сканеры и денежные ящики</p></div></header>
     {message&&<p className="panel">{message}</p>}
+    <p className="panel">USB-принтер Xprinter в Windows: установите драйвер, выберите «Системная печать» или «USB», затем выберите принтер в диалоге печати. Адрес COM/LPT для системной печати не нужен. Прямой USB в Android не поддерживается.</p>
+    {testReceipt&&createPortal(<div className="receipt-print-root">
+      <div className="receipt-preview-actions">
+        <label>Ширина бумаги <select value={testWidth} onChange={e=>setTestWidth(Number(e.target.value))}><option value={58}>58 мм</option><option value={80}>80 мм</option></select></label>
+        <button type="button" onClick={()=>window.print()}>Выбрать принтер и печатать</button>
+        <button type="button" onClick={()=>setTestReceipt(null)}>Закрыть</button>
+        <span>Выберите установленный Xprinter в системном диалоге и проверьте бумажный чек.</span>
+      </div>
+      <article className="receipt-paper" style={{width:testWidth+"mm"}}>
+        <h2>Poster POS</h2><h3>Тестовый чек</h3><p>Устройство: {testReceipt.name}</p><hr/><p>Проверка текста: АБВ 123 / Ў Қ Ғ Ҳ</p><p>Ширина бумаги: {testWidth} мм</p><hr/><p>Не является продажей или фискальным чеком.</p>
+      </article>
+    </div>,document.body)}
     <form className="panel formRow" onSubmit={create}>
       <select required value={register} onChange={e=>setRegister(e.target.value)}>{registers.map(x=><option value={x.id} key={x.id}>{x.name}</option>)}</select>
       <input required placeholder="Название устройства" value={name} onChange={e=>setName(e.target.value)}/>
       <select value={type} onChange={e=>setType(e.target.value)}><option value="printer">Принтер</option><option value="scanner">Сканер</option><option value="cash_drawer">Денежный ящик</option></select>
       <select value={connection} onChange={e=>setConnection(e.target.value)}><option value="system">Системная печать</option><option value="usb">USB</option><option value="network">Сеть</option><option value="bluetooth">Bluetooth</option></select>
-      <input placeholder="Например COM3, LPT1 или путь к устройству" value={address} onChange={e=>setAddress(e.target.value)}/>
+      <input placeholder={type==="printer"&&(connection==="system"||connection==="usb")?"Не требуется для печати через драйвер":"Например COM3, LPT1 или путь к устройству"} value={address} onChange={e=>setAddress(e.target.value)}/>
       <button className="primary">Подключить</button>
     </form>
     <article className="posterPanel tablePanel"><table><thead><tr><th>Устройство</th><th>Касса</th><th>Тип</th><th>Подключение</th><th>Адрес</th><th>Проверка</th><th>Статус</th></tr></thead><tbody>
