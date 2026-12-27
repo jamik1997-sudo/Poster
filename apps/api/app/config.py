@@ -5,5 +5,9 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     @property
-    def origins(self): return [x.strip() for x in self.cors_origins.split(",") if x.strip()]
+    def origins(self):
+        configured = [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        # Tauri WebView uses a localhost asset origin on Windows and Android.
+        # Keep configured web origins intact; grant only these exact native origins.
+        return list(dict.fromkeys([*configured, "http://tauri.localhost", "https://tauri.localhost"]))
 settings=Settings()
