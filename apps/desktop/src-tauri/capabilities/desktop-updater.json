@@ -1,0 +1,7 @@
+{
+  "identifier": "desktop-updater",
+  "description": "Poster POS desktop updater",
+  "platforms": ["windows", "linux", "macOS"],
+  "windows": ["main"],
+  "permissions": ["updater:default", "process:allow-restart"]
+}
